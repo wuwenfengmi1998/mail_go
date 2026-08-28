@@ -11,6 +11,7 @@ import (
 	"mail_go/config"
 	"mail_go/internal/connhub"
 	"mail_go/internal/db"
+	"mail_go/internal/storage"
 	"mail_go/internal/store"
 	"mail_go/internal/tlsutil"
 
@@ -36,6 +37,7 @@ type IMAPServer struct {
 	banCfg    config.BanConfig
 	tlsLoader *tlsutil.Loader
 	hub       *connhub.Hub
+	storage   *storage.AttachmentStorage // 附件清理（EXPUNGE 时删文件 + 退配额），可空
 
 	// svc 邮箱服务层（文件夹目录/消息操作），IMAP 会话与 Web 共用。
 	svc *MailboxService
@@ -49,13 +51,14 @@ type IMAPServer struct {
 
 // NewIMAPServer creates a new IMAP server instance. tlsLoader may be nil
 // when TLS is not configured.
-func NewIMAPServer(cfg config.IMAPConfig, stores *store.Stores, tlsLoader *tlsutil.Loader, banCfg config.BanConfig, hub *connhub.Hub) *IMAPServer {
+func NewIMAPServer(cfg config.IMAPConfig, stores *store.Stores, tlsLoader *tlsutil.Loader, banCfg config.BanConfig, hub *connhub.Hub, attStorage *storage.AttachmentStorage) *IMAPServer {
 	return &IMAPServer{
 		stores:    stores,
 		cfg:       cfg,
 		banCfg:    banCfg,
 		tlsLoader: tlsLoader,
 		hub:       hub,
+		storage:   attStorage,
 		svc:       NewMailboxService(stores),
 		hubs:      make(map[string]*mailboxHub),
 		sessions:  make(map[*imapSession]struct{}),

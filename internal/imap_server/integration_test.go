@@ -43,7 +43,7 @@ func startIntegrationServer(t *testing.T) (*store.Stores, string) {
 		t.Fatalf("create user: %v", err)
 	}
 
-	srv := NewIMAPServer(config.IMAPConfig{}, stores, nil, config.BanConfig{}, connhub.New())
+	srv := NewIMAPServer(config.IMAPConfig{}, stores, nil, config.BanConfig{}, connhub.New(), nil)
 	ln, err := net.Listen("tcp", "127.0.0.1:0")
 	if err != nil {
 		t.Fatalf("listen: %v", err)

@@ -2,6 +2,7 @@ package smtp_server
 
 import (
 	"bytes"
+	"errors"
 	"fmt"
 	"testing"
 	"time"
@@ -12,6 +13,7 @@ import (
 	"mail_go/internal/store"
 
 	"github.com/emersion/go-sasl"
+	"github.com/emersion/go-smtp"
 	"gorm.io/driver/sqlite"
 	"gorm.io/gorm"
 )
@@ -86,7 +88,7 @@ func TestSaveMessagePersistsAttachments(t *testing.T) {
 		t.Fatalf("create user: %v", err)
 	}
 
-	if _, err := sess.saveMessage(user.ID, "INBOX", parsed, data, false); err != nil {
+	if _, _, err := sess.saveMessage(user.ID, "INBOX", parsed, data, false); err != nil {
 		t.Fatalf("saveMessage: %v", err)
 	}
 
@@ -210,5 +212,137 @@ func TestSessionLoggingRecordsDelivery(t *testing.T) {
 	}
 	if !logs[0].Success {
 		t.Fatalf("expected success, got %+v", logs[0])
+	}
+}
+
+// newQuotaTestSession 构造带真实存储的入站会话（配额逻辑不触碰连接，
+// 直接构造会话即可单测）。
+func newQuotaTestSession(t *testing.T, quotaBytes, usedBytes int64) (*smtpSession, *store.Stores, *storage.AttachmentStorage, *db.User) {
+	t.Helper()
+	gdb, err := gorm.Open(sqlite.Open(":memory:"), &gorm.Config{})
+	if err != nil {
+		t.Fatalf("open sqlite: %v", err)
+	}
+	if err := gdb.AutoMigrate(&db.User{}, &db.Domain{}, &db.Message{}, &db.Attachment{}, &db.BanEntry{}, &db.OutboundMessage{}, &db.ProtocolLog{}); err != nil {
+		t.Fatalf("migrate: %v", err)
+	}
+	stores := store.NewStores(gdb)
+	attStorage := storage.NewAttachmentStorage(t.TempDir())
+	srv := &SMTPServer{stores: stores, storage: attStorage}
+	sess := &smtpSession{
+		backend:   &smtpBackend{server: srv, mode: smtpModeInbound},
+		clientIP:  "203.0.113.10",
+		startedAt: time.Now(),
+		port:      25,
+		rcpts:     make([]string, 0),
+	}
+
+	domain := &db.Domain{Name: "example.com"}
+	if err := stores.Domains.Create(domain); err != nil {
+		t.Fatalf("create domain: %v", err)
+	}
+	user := &db.User{Username: "alice", PasswordHash: "x", DomainID: domain.ID, IsActive: true, QuotaBytes: quotaBytes, UsedBytes: usedBytes}
+	if err := stores.Users.Create(user); err != nil {
+		t.Fatalf("create user: %v", err)
+	}
+	if err := sess.Rcpt("alice@example.com", nil); err != nil {
+		t.Fatalf("Rcpt: %v", err)
+	}
+	return sess, stores, attStorage, user
+}
+
+// TestInboundQuotaRejectsOverQuotaRecipient 验证收件人配额不足时整封以
+// 452 临时失败拒收，不落库、不改配额（已预扣份额全部回退）。
+func TestInboundQuotaRejectsOverQuotaRecipient(t *testing.T) {
+	sess, stores, _, user := newQuotaTestSession(t, 5, 5)
+
+	parsed, err := parseSMTPMessage(testMultipartMessage())
+	if err != nil {
+		t.Fatalf("parseSMTPMessage: %v", err)
+	}
+	_, _, qerr := sess.reserveLocalQuota(attachmentSize(parsed))
+	if qerr == nil {
+		t.Fatal("expected 452 for over-quota recipient")
+	}
+	var smtpErr *smtp.SMTPError
+	if !errors.As(qerr, &smtpErr) || smtpErr.Code != 452 {
+		t.Fatalf("expected 452 SMTPError, got %v", qerr)
+	}
+	if count, _ := stores.Mails.CountAll(); count != 0 {
+		t.Fatalf("expected 0 messages after rejection, got %d", count)
+	}
+	u, err := stores.Users.GetByID(user.ID)
+	if err != nil {
+		t.Fatalf("GetByID: %v", err)
+	}
+	if u.UsedBytes != 5 {
+		t.Fatalf("used_bytes = %d, want 5 (unchanged)", u.UsedBytes)
+	}
+}
+
+// TestInboundQuotaDeliversWithinQuota 验证配额充足时正常投递：预扣量与
+// 实际落库量一致，对账不产生退还，附件文件与记录就位。
+func TestInboundQuotaDeliversWithinQuota(t *testing.T) {
+	sess, stores, attStorage, user := newQuotaTestSession(t, 1<<20, 0)
+
+	parsed, err := parseSMTPMessage(testMultipartMessage())
+	if err != nil {
+		t.Fatalf("parseSMTPMessage: %v", err)
+	}
+	attTotal := attachmentSize(parsed) // "hello world" = 11 字节
+	rcptUser, charged, qerr := sess.reserveLocalQuota(attTotal)
+	if qerr != nil {
+		t.Fatalf("reserveLocalQuota: %v", qerr)
+	}
+	if rcptUser["alice@example.com"] != user.ID || charged[user.ID] != attTotal {
+		t.Fatalf("unexpected reservation: rcptUser=%v charged=%v", rcptUser, charged)
+	}
+
+	msg, stored, err := sess.saveMessage(user.ID, "INBOX", parsed, testMultipartMessage(), false)
+	if err != nil {
+		t.Fatalf("saveMessage: %v", err)
+	}
+	if stored != attTotal {
+		t.Fatalf("stored = %d, want %d", stored, attTotal)
+	}
+	sess.reconcileQuota(charged, map[uint]int64{user.ID: stored})
+
+	atts, err := stores.Attachments.ListByMessage(msg.ID)
+	if err != nil || len(atts) != 1 {
+		t.Fatalf("expected 1 attachment, got %d (err=%v)", len(atts), err)
+	}
+	if content, err := attStorage.Read(atts[0].FilePath); err != nil || !bytes.Equal(content, []byte("hello world")) {
+		t.Fatalf("attachment file missing or wrong content (err=%v)", err)
+	}
+	u, err := stores.Users.GetByID(user.ID)
+	if err != nil {
+		t.Fatalf("GetByID: %v", err)
+	}
+	if u.UsedBytes != attTotal {
+		t.Fatalf("used_bytes = %d, want %d", u.UsedBytes, attTotal)
+	}
+}
+
+// TestInboundQuotaReconcilesRefund 验证附件未落库（投递失败等）时，对账
+// 把预扣量完全回退，配额不泄漏。
+func TestInboundQuotaReconcilesRefund(t *testing.T) {
+	sess, stores, _, user := newQuotaTestSession(t, 1<<20, 0)
+
+	parsed, err := parseSMTPMessage(testMultipartMessage())
+	if err != nil {
+		t.Fatalf("parseSMTPMessage: %v", err)
+	}
+	_, charged, qerr := sess.reserveLocalQuota(attachmentSize(parsed))
+	if qerr != nil {
+		t.Fatalf("reserveLocalQuota: %v", qerr)
+	}
+	// 模拟投递失败：stored 为空 → 对账全额回退
+	sess.reconcileQuota(charged, map[uint]int64{})
+	u, err := stores.Users.GetByID(user.ID)
+	if err != nil {
+		t.Fatalf("GetByID: %v", err)
+	}
+	if u.UsedBytes != 0 {
+		t.Fatalf("used_bytes = %d, want 0 after refund", u.UsedBytes)
 	}
 }

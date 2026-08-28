@@ -969,6 +969,7 @@ func (s *imapSession) Expunge(w *imapserver.ExpungeWriter, uids *imap.UIDSet) er
 		seq uint32
 	}
 	var targets []target
+	toPurge := make([]db.Message, 0, len(msgs))
 	for i := range msgs {
 		msg := &msgs[i]
 		if !msg.IsDeleted {
@@ -978,17 +979,15 @@ func (s *imapSession) Expunge(w *imapserver.ExpungeWriter, uids *imap.UIDSet) er
 			continue
 		}
 		targets = append(targets, target{id: msg.ID, seq: uint32(i + 1)})
+		toPurge = append(toPurge, *msg)
 	}
 	if len(targets) == 0 {
 		return nil
 	}
 
-	ids := make([]uint, len(targets))
-	for i, t := range targets {
-		ids[i] = t.id
-	}
-	if err := s.srv.stores.Mails.DeleteMany(ids); err != nil {
-		log.Printf("IMAP: failed to expunge %d messages: %v", len(ids), err)
+	// 永久删除：附件文件清理 + 配额回退 + 记录删除（与 Web/POP3 删除同源）
+	if err := s.srv.stores.PurgeMessages(s.srv.storage, userID, toPurge); err != nil {
+		log.Printf("IMAP: failed to expunge %d messages: %v", len(toPurge), err)
 		return err
 	}
 

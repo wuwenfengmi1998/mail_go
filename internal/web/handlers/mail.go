@@ -99,21 +99,10 @@ func (h *MailHandler) seqOfFolder(userID uint, folder string, msgID uint) uint32
 	return 0
 }
 
-// purgeMessages 永久删除邮件（含附件文件与配额回退）。
+// purgeMessages 永久删除邮件（含附件文件与配额回退），委托给与 IMAP/POP3
+// 删除路径同源的 store.PurgeMessages。
 func (h *MailHandler) purgeMessages(userID uint, msgs []db.Message) {
-	ids := make([]uint, 0, len(msgs))
-	for i := range msgs {
-		attachments, _ := h.stores.Attachments.ListByMessage(msgs[i].ID)
-		for _, att := range attachments {
-			_ = h.storage.Delete(att.FilePath)
-			_ = h.stores.Users.UpdateUsedBytes(userID, -att.FileSize)
-		}
-		if err := h.stores.Attachments.DeleteByMessage(msgs[i].ID); err != nil {
-			log.Printf("web: 删除附件记录失败 msg=%d: %v", msgs[i].ID, err)
-		}
-		ids = append(ids, msgs[i].ID)
-	}
-	if err := h.stores.Mails.DeleteMany(ids); err != nil {
+	if err := h.stores.PurgeMessages(h.storage, userID, msgs); err != nil {
 		log.Printf("web: 删除邮件失败: %v", err)
 	}
 }

@@ -15,6 +15,7 @@ import (
 	"mail_go/internal/connhub"
 	"mail_go/internal/db"
 	"mail_go/internal/imap_server"
+	"mail_go/internal/storage"
 	"mail_go/internal/store"
 	"mail_go/internal/tlsutil"
 )
@@ -23,6 +24,7 @@ import (
 type POP3Server struct {
 	listener  net.Listener
 	stores    *store.Stores
+	storage   *storage.AttachmentStorage // 附件清理（QUIT 删除时删文件 + 退配额），可空
 	cfg       config.POP3Config
 	banCfg    config.BanConfig
 	tlsLoader *tlsutil.Loader
@@ -32,9 +34,10 @@ type POP3Server struct {
 }
 
 // NewPOP3Server creates a new POP3 server instance. tlsLoader may be nil
-// when TLS is not configured.
-func NewPOP3Server(cfg config.POP3Config, stores *store.Stores, tlsLoader *tlsutil.Loader, banCfg config.BanConfig, hub *connhub.Hub, pusher imap_server.Pusher) *POP3Server {
-	return &POP3Server{stores: stores, cfg: cfg, banCfg: banCfg, tlsLoader: tlsLoader, hub: hub, pusher: pusher}
+// when TLS is not configured; attStorage may be nil (deletion still refunds
+// quota and removes records, only file cleanup is skipped).
+func NewPOP3Server(cfg config.POP3Config, stores *store.Stores, tlsLoader *tlsutil.Loader, banCfg config.BanConfig, hub *connhub.Hub, pusher imap_server.Pusher, attStorage *storage.AttachmentStorage) *POP3Server {
+	return &POP3Server{stores: stores, storage: attStorage, cfg: cfg, banCfg: banCfg, tlsLoader: tlsLoader, hub: hub, pusher: pusher}
 }
 
 func (s *POP3Server) tlsConfig() (*tls.Config, error) {
@@ -556,8 +559,10 @@ func (s *POP3Server) expungeDeleted(messages []pop3Message, deleted map[int]bool
 	var seqs []uint32
 	for seqNum, msgDeleted := range deleted {
 		if msgDeleted && seqNum >= 1 && seqNum <= len(messages) {
-			if err := s.stores.Mails.Delete(messages[seqNum-1].id); err != nil {
-				log.Printf("POP3: failed to delete message %d: %v", messages[seqNum-1].id, err)
+			m := messages[seqNum-1]
+			// 永久删除：附件文件清理 + 配额回退 + 记录删除（与 Web/IMAP 同源）
+			if err := s.stores.PurgeMessages(s.storage, user.ID, []db.Message{*m.message}); err != nil {
+				log.Printf("POP3: failed to delete message %d: %v", m.id, err)
 				continue
 			}
 			count++

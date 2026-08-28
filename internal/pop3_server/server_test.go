@@ -3,12 +3,15 @@ package pop3_server
 import (
 	"bufio"
 	"net"
+	"os"
+	"path/filepath"
 	"strings"
 	"testing"
 	"time"
 
 	"mail_go/config"
 	"mail_go/internal/db"
+	"mail_go/internal/storage"
 	"mail_go/internal/store"
 
 	"golang.org/x/crypto/bcrypt"
@@ -245,5 +248,61 @@ func TestExpungePushesIMAPUpdate(t *testing.T) {
 	// 邮件确实已删除
 	if n, _ := s.stores.Mails.CountByUserAndFolder(user.ID, "INBOX"); n != 2 {
 		t.Fatalf("inbox count = %d, want 2", n)
+	}
+}
+
+// TestExpungeDeletedRemovesAttachmentsAndRefundsQuota 验证 POP3 删除邮件时
+// 附件文件被清理、配额被回退（与 Web/IMAP 删除路径同源）。
+func TestExpungeDeletedRemovesAttachmentsAndRefundsQuota(t *testing.T) {
+	s := newTestServer(t)
+	attDir := t.TempDir()
+	attStorage := storage.NewAttachmentStorage(attDir)
+	s.storage = attStorage
+
+	domain := &db.Domain{Name: "example.com"}
+	if err := s.stores.Domains.Create(domain); err != nil {
+		t.Fatalf("create domain: %v", err)
+	}
+	user := &db.User{Username: "alice", DomainID: domain.ID, IsActive: true, QuotaBytes: 1 << 20, UsedBytes: 11}
+	if err := s.stores.Users.Create(user); err != nil {
+		t.Fatalf("create user: %v", err)
+	}
+	msg := &db.Message{UserID: user.ID, Folder: "INBOX", FromAddr: "x@y", Subject: "with attachment", Date: time.Now()}
+	if err := s.stores.Mails.Create(msg); err != nil {
+		t.Fatalf("create message: %v", err)
+	}
+	relPath, err := attStorage.Save("a.txt", []byte("hello world"))
+	if err != nil {
+		t.Fatalf("save attachment: %v", err)
+	}
+	att := &db.Attachment{MessageID: msg.ID, FileName: "a.txt", FilePath: relPath, FileSize: 11}
+	if err := s.stores.Attachments.Create(att); err != nil {
+		t.Fatalf("create attachment: %v", err)
+	}
+
+	msgs := []pop3Message{{id: msg.ID, raw: "x", size: 1, message: msg}}
+	if n := s.expungeDeleted(msgs, map[int]bool{1: true}, user); n != 1 {
+		t.Fatalf("expungeDeleted = %d, want 1", n)
+	}
+
+	// 附件文件已删除
+	if _, err := os.Stat(filepath.Join(attDir, relPath)); !os.IsNotExist(err) {
+		t.Fatalf("attachment file should be gone (err=%v)", err)
+	}
+	// 附件记录已删除
+	if _, err := s.stores.Attachments.GetByID(att.ID); err == nil {
+		t.Fatal("attachment record should be gone")
+	}
+	// 邮件已删除
+	if _, err := s.stores.Mails.GetByID(msg.ID); err == nil {
+		t.Fatal("message should be gone")
+	}
+	// 配额已回退
+	u, err := s.stores.Users.GetByID(user.ID)
+	if err != nil {
+		t.Fatalf("GetByID: %v", err)
+	}
+	if u.UsedBytes != 0 {
+		t.Fatalf("used_bytes = %d, want 0 after refund", u.UsedBytes)
 	}
 }

@@ -41,7 +41,7 @@ func newTestServer(t *testing.T) (*IMAPServer, *store.Stores) {
 		t.Fatalf("create user: %v", err)
 	}
 
-	srv := NewIMAPServer(config.IMAPConfig{}, stores, nil, config.BanConfig{}, connhub.New())
+	srv := NewIMAPServer(config.IMAPConfig{}, stores, nil, config.BanConfig{}, connhub.New(), nil)
 	return srv, stores
 }
 
@@ -91,7 +91,7 @@ func TestPushNewMessageNoSession(t *testing.T) {
 func TestPushNewMessageNilSafe(t *testing.T) {
 	var srv *IMAPServer
 	srv.PushNewMessage("a@b", &db.Message{ID: 1}) // 不应 panic
-	srv = NewIMAPServer(config.IMAPConfig{}, nil, nil, config.BanConfig{}, nil)
+	srv = NewIMAPServer(config.IMAPConfig{}, nil, nil, config.BanConfig{}, nil, nil)
 	srv.PushNewMessage("", &db.Message{ID: 1}) // 空邮箱
 	srv.PushNewMessage("a@b", nil)             // 空消息
 	srv.PushFlagsChanged("", "", nil)
