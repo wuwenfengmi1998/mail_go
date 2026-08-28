@@ -96,38 +96,64 @@ func (p *OAuth2Provider) fetchUserEmail(token *oauth2.Token) (string, error) {
 	}
 
 	if p.cfg.OAuth2Provider == "google" {
-		var userInfo struct {
-			Email string `json:"email"`
-		}
-		if err := json.Unmarshal(body, &userInfo); err != nil {
-			return "", fmt.Errorf("解析Google用户信息失败: %w", err)
-		}
-		if userInfo.Email == "" {
-			return "", fmt.Errorf("Google账户未关联邮箱")
-		}
-		return userInfo.Email, nil
+		return parseGoogleEmail(body)
 	}
 
 	if p.cfg.OAuth2Provider == "github" {
-		var emails []struct {
-			Email   string `json:"email"`
-			Primary bool   `json:"primary"`
-		}
-		if err := json.Unmarshal(body, &emails); err != nil {
-			return "", fmt.Errorf("解析GitHub用户信息失败: %w", err)
-		}
-		for _, e := range emails {
-			if e.Primary {
-				return e.Email, nil
-			}
-		}
-		if len(emails) > 0 {
-			return emails[0].Email, nil
-		}
-		return "", fmt.Errorf("GitHub账户未关联邮箱")
+		return parseGitHubEmail(body)
 	}
 
 	return "", fmt.Errorf("OAuth2 邮箱获取尚未实现")
+}
+
+// parseGoogleEmail 解析 Google userinfo 响应，仅接受已验证邮箱。
+// verified_email 缺失按未验证处理（fail closed）：未验证邮箱可能不属于
+// 该账号所有者，放行会允许冒充既有用户登录（账号接管）。
+func parseGoogleEmail(body []byte) (string, error) {
+	var userInfo struct {
+		Email         string `json:"email"`
+		EmailVerified bool   `json:"verified_email"`
+	}
+	if err := json.Unmarshal(body, &userInfo); err != nil {
+		return "", fmt.Errorf("解析Google用户信息失败: %w", err)
+	}
+	if userInfo.Email == "" {
+		return "", fmt.Errorf("Google账户未关联邮箱")
+	}
+	if !userInfo.EmailVerified {
+		return "", fmt.Errorf("Google 账号邮箱未验证")
+	}
+	return userInfo.Email, nil
+}
+
+// parseGitHubEmail 解析 /user/emails 响应，仅接受已验证邮箱：主邮箱优先，
+// 其次任一已验证邮箱。GitHub 该接口当前实际只返回已验证邮箱，显式校验
+// 使登录安全不依赖该行为。
+func parseGitHubEmail(body []byte) (string, error) {
+	var emails []struct {
+		Email    string `json:"email"`
+		Primary  bool   `json:"primary"`
+		Verified bool   `json:"verified"`
+	}
+	if err := json.Unmarshal(body, &emails); err != nil {
+		return "", fmt.Errorf("解析GitHub用户信息失败: %w", err)
+	}
+	var fallback string
+	for _, e := range emails {
+		if e.Email == "" || !e.Verified {
+			continue
+		}
+		if e.Primary {
+			return e.Email, nil
+		}
+		if fallback == "" {
+			fallback = e.Email
+		}
+	}
+	if fallback != "" {
+		return fallback, nil
+	}
+	return "", fmt.Errorf("GitHub账户没有已验证邮箱")
 }
 
 // Authenticate 实现 Provider 接口（OAuth2 不使用此方法，通过回调流程认证）

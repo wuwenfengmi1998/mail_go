@@ -165,23 +165,25 @@
 
 ### 21. Web 发信配额预扣泄漏（第三轮，2026-08-28）
 
-- [ ] 位置：`internal/web/handlers/mail.go:278`（预扣）→ 367 / 390 / 416（泄漏点）
+- [x] 位置：`internal/web/handlers/mail.go:278`（预扣）→ 367 / 390 / 416（泄漏点）
 - 现状：`TryReserveQuota` 预扣附件配额后，三处提前 return 不回退：外部收件人入队失败（367）、本地投递失败（390）、Sent 副本保存失败（416）。文件读取失败（310）与附件保存失败（426）有回退，上述路径漏了。用户反复提交含无效外部地址的带附件邮件，可把自己配额扣光且无对应文件占用（配额"凭空消失"，需管理员改库恢复）。
 - 修复方案：
-  - [ ] defer + 成功标志统一补偿：未走到"附件记录全部落库"终点即回退剩余预扣量；或各失败分支显式回退。
-  - [ ] 注意 367 处入队失败时可能已成功入队部分外部收件人，只回退附件未消耗部分。
+  - [x] defer + 成功标志统一补偿：未走到"附件记录全部落库"终点即回退剩余预扣量；或各失败分支显式回退。→ 实现 `defer + persistedBytes` 统一补偿：预扣总量记 `quotaReserved`、实际落库量记 `persistedBytes`，任何退出路径退还差额；同时移除读取/保存失败的分散回退
+  - [x] 注意 367 处入队失败时可能已成功入队部分外部收件人，只回退附件未消耗部分。→ 附件仅随 Sent 副本落库，提前退出时未落库即全额退还，与外发队列的原始 MIME 内联附件无关
 - 验证：
-  - [ ] 单测：外部入队失败 / 本地投递失败路径退出后 `used_bytes` 恢复原值。
+  - [x] 单测：外部入队失败 / 本地投递失败路径退出后 `used_bytes` 恢复原值。（`TestDoSendRefundsQuotaWhenOutboundDisabled`；另含成功路径不误退 `TestDoSendKeepsQuotaOnSuccess`）
+- 已完成（2026-08-28）。
 
 ### 22. OAuth2 登录不校验邮箱 verified 状态（第三轮，2026-08-28）
 
-- [ ] 位置：`internal/auth/oauth2.go:111-127`
+- [x] 位置：`internal/auth/oauth2.go:111-127`
 - 现状：GitHub `/user/emails` 响应含 `verified` 字段但未检查，取 primary 首个即用；Google 未检查 `email_verified`。当前 GitHub 该 API 实际只返回已验证邮箱，现实可利用性低，但属依赖 IdP 实现细节；自建 provider（代码 33-36 行支持任意 host）场景下未验证邮箱可登录他人账号。
 - 修复方案：
-  - [ ] GitHub：过滤 `verified == true`（primary 优先），无已验证邮箱返回错误。
-  - [ ] Google：解析 `email_verified`，false 或缺失时拒绝。
+  - [x] GitHub：过滤 `verified == true`（primary 优先），无已验证邮箱返回错误。→ 解析抽为 `parseGitHubEmail` 纯函数
+  - [x] Google：解析 `email_verified`，false 或缺失时拒绝。→ `parseGoogleEmail`，缺失按未验证 fail closed
 - 验证：
-  - [ ] 单测：构造含未验证邮箱的响应被拒。
+  - [x] 单测：构造含未验证邮箱的响应被拒。（`oauth2_email_test.go` 6 项：主邮箱已验证优先、跳过未验证主邮箱回退、全部未验证拒绝、畸形响应、Google verified_email 缺失/为 false 拒绝）
+- 已完成（2026-08-28）。
 
 ## P3 低危 / 加固
 
@@ -332,8 +334,8 @@
 
 1. ~~**#20**（先修删除退配额，数据一致性基础）~~ 已完成 2026-08-28
 2. ~~**#19**（入站配额强制，依赖 #20）~~ 已完成 2026-08-28
-3. **#21**（Web 预扣泄漏）
+3. ~~**#21**（Web 预扣泄漏）~~ 已完成 2026-08-28
 4. #24、#23（一行校验类）
-5. #22、#25
+5. ~~#22（OAuth2 verified）~~ 已完成 2026-08-28；#25 待修
 6. #26 按需排期
 7. #27（存量丢失更新，约 3 行改动，可顺手修）

@@ -255,11 +255,21 @@ func (h *MailHandler) DoSend(c *gin.Context) {
 	// Handle attachments and check quota
 	form, multipartErr := c.MultipartForm()
 	attachments := make([]pendingAttachment, 0)
+	// 统一配额补偿：quotaReserved 为本次预扣总量，persistedBytes 为实际
+	// 落库的附件量；函数任何路径退出（含外发入队失败/本地投递失败/Sent
+	// 副本保存失败的提前 return）都退还预扣量中未落库的部分，杜绝配额
+	// 凭空泄漏。
+	var quotaReserved, persistedBytes int64
+	defer func() {
+		if remaining := quotaReserved - persistedBytes; remaining > 0 {
+			_ = h.stores.Users.UpdateUsedBytes(userID, -remaining)
+		}
+	}()
 	if multipartErr == nil {
 		files := form.File["attachments"]
 		if len(files) > 0 {
 			// 原子预扣附件配额（单条 SQL：used_bytes + n <= quota_bytes 才生效），
-			// 防止并发提交绕过配额检查（TOCTOU）。后续保存失败会补偿回退。
+			// 防止并发提交绕过配额检查（TOCTOU）。补偿由上方 defer 统一处理。
 			var totalNewSize int64
 			for _, file := range files {
 				totalNewSize += file.Size
@@ -289,20 +299,19 @@ func (h *MailHandler) DoSend(c *gin.Context) {
 				}))
 				return
 			}
+			quotaReserved = totalNewSize
 
 			// Read all attachment files into memory once (used for both the
 			// MIME message body and the stored attachment records).
-			// 读取失败的文件回退已预扣的配额。
+			// 读取失败的文件不会落库，其份额由 defer 统一回退。
 			for _, file := range files {
 				f, err := file.Open()
 				if err != nil {
-					_ = h.stores.Users.UpdateUsedBytes(userID, -file.Size)
 					continue
 				}
 				buf, readErr := io.ReadAll(f)
 				f.Close()
 				if readErr != nil {
-					_ = h.stores.Users.UpdateUsedBytes(userID, -file.Size)
 					continue
 				}
 
@@ -407,12 +416,11 @@ func (h *MailHandler) DoSend(c *gin.Context) {
 	}
 
 	// Save attachment records linked to the Sent copy (bytes were already
-	// read during message construction). 配额已在前面原子预扣，
-	// 保存/落库失败的附件需要补偿回退。
+	// read during message construction). 配额已在前面原子预扣，落库成功
+	// 的份额记入 persistedBytes，失败份额由 defer 统一回退。
 	for _, att := range attachments {
 		relPath, err := h.storage.Save(att.filename, att.data)
 		if err != nil {
-			_ = h.stores.Users.UpdateUsedBytes(userID, -int64(len(att.data)))
 			continue
 		}
 
@@ -424,9 +432,9 @@ func (h *MailHandler) DoSend(c *gin.Context) {
 			FileSize:    int64(len(att.data)),
 		}
 		if err := h.stores.Attachments.Create(attRecord); err != nil {
-			_ = h.stores.Users.UpdateUsedBytes(userID, -attRecord.FileSize)
 			continue
 		}
+		persistedBytes += attRecord.FileSize
 	}
 
 	c.Redirect(http.StatusFound, "/sent")
