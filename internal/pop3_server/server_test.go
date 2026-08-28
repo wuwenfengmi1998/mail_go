@@ -2,6 +2,13 @@ package pop3_server
 
 import (
 	"bufio"
+	"crypto/rand"
+	"crypto/rsa"
+	"crypto/x509"
+	"crypto/x509/pkix"
+	"encoding/pem"
+	"log"
+	"math/big"
 	"net"
 	"os"
 	"path/filepath"
@@ -13,6 +20,7 @@ import (
 	"mail_go/internal/db"
 	"mail_go/internal/storage"
 	"mail_go/internal/store"
+	"mail_go/internal/tlsutil"
 
 	"golang.org/x/crypto/bcrypt"
 	"gorm.io/driver/sqlite"
@@ -304,5 +312,123 @@ func TestExpungeDeletedRemovesAttachmentsAndRefundsQuota(t *testing.T) {
 	}
 	if u.UsedBytes != 0 {
 		t.Fatalf("used_bytes = %d, want 0 after refund", u.UsedBytes)
+	}
+}
+
+// writeSelfSignedCert 生成测试用自签名证书（模拟配置了 TLS 的部署）。
+func writeSelfSignedCert(t *testing.T, certPath, keyPath string) {
+	t.Helper()
+	priv, err := rsa.GenerateKey(rand.Reader, 2048)
+	if err != nil {
+		t.Fatal(err)
+	}
+	tmpl := x509.Certificate{
+		SerialNumber:          big.NewInt(1),
+		Subject:               pkix.Name{CommonName: "localhost"},
+		NotBefore:             time.Now(),
+		NotAfter:              time.Now().Add(24 * time.Hour),
+		KeyUsage:              x509.KeyUsageKeyEncipherment | x509.KeyUsageDigitalSignature,
+		ExtKeyUsage:           []x509.ExtKeyUsage{x509.ExtKeyUsageServerAuth},
+		BasicConstraintsValid: true,
+		DNSNames:              []string{"localhost"},
+	}
+	der, err := x509.CreateCertificate(rand.Reader, &tmpl, &tmpl, &priv.PublicKey, priv)
+	if err != nil {
+		t.Fatal(err)
+	}
+	certOut, err := os.Create(certPath)
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer certOut.Close()
+	if err := pem.Encode(certOut, &pem.Block{Type: "CERTIFICATE", Bytes: der}); err != nil {
+		t.Fatal(err)
+	}
+	keyOut, err := os.OpenFile(keyPath, os.O_WRONLY|os.O_CREATE|os.O_TRUNC, 0600)
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer keyOut.Close()
+	if err := pem.Encode(keyOut, &pem.Block{Type: "RSA PRIVATE KEY", Bytes: x509.MarshalPKCS1PrivateKey(priv)}); err != nil {
+		t.Fatal(err)
+	}
+}
+
+// runPop3Commands 执行一系列命令，返回每条命令的响应（不含 greeting）。
+func runPop3Commands(t *testing.T, s *POP3Server, cmds []string) map[string]string {
+	t.Helper()
+	server, client := net.Pipe()
+	defer server.Close()
+	defer client.Close()
+
+	done := make(chan struct{})
+	go func() {
+		defer close(done)
+		s.handleConn(server, 110)
+	}()
+
+	br := bufio.NewReader(client)
+	if _, err := br.ReadString('\n'); err != nil { // greeting
+		t.Fatalf("greeting: %v", err)
+	}
+	replies := make(map[string]string, len(cmds))
+	for _, cmd := range cmds {
+		client.Write([]byte(cmd + "\r\n"))
+		line, err := br.ReadString('\n')
+		if err != nil {
+			t.Fatalf("read reply for %q: %v", cmd, err)
+		}
+		replies[cmd] = line
+	}
+	client.Close()
+	select {
+	case <-done:
+	case <-time.After(5 * time.Second):
+		t.Fatal("handleConn did not return")
+	}
+	return replies
+}
+
+// TestPlainAuthRejectedWithoutTLSOnNonLoopback 验证明文认证限制（#25）：
+// 配置了 TLS 且来源非回环时，PASS 必须先 STLS，否则拒绝。
+func TestPlainAuthRejectedWithoutTLSOnNonLoopback(t *testing.T) {
+	s := newTestServer(t)
+	certDir := t.TempDir()
+	certPath := filepath.Join(certDir, "cert.pem")
+	keyPath := filepath.Join(certDir, "key.pem")
+	writeSelfSignedCert(t, certPath, keyPath)
+	loader, err := tlsutil.NewLoader(certPath, keyPath, nil, log.Printf)
+	if err != nil {
+		t.Fatalf("loader: %v", err)
+	}
+	s.tlsLoader = loader
+
+	replies := runPop3Commands(t, s, []string{"USER alice@example.com", "PASS wrong", "QUIT"})
+	if !strings.Contains(replies["PASS wrong"], "TLS required") {
+		t.Fatalf("PASS reply = %q, want TLS required", replies["PASS wrong"])
+	}
+}
+
+// TestPlainAuthAllowedWithInsecureAuthOption 验证 allow_insecure_auth
+// 显式放行时，PASS 正常进入认证流程（仅返回认证失败而非 TLS 拒绝）。
+func TestPlainAuthAllowedWithInsecureAuthOption(t *testing.T) {
+	s := newTestServer(t)
+	certDir := t.TempDir()
+	certPath := filepath.Join(certDir, "cert.pem")
+	keyPath := filepath.Join(certDir, "key.pem")
+	writeSelfSignedCert(t, certPath, keyPath)
+	loader, err := tlsutil.NewLoader(certPath, keyPath, nil, log.Printf)
+	if err != nil {
+		t.Fatalf("loader: %v", err)
+	}
+	s.tlsLoader = loader
+	s.cfg.AllowInsecureAuth = true
+
+	replies := runPop3Commands(t, s, []string{"USER no-such-user", "PASS wrong", "QUIT"})
+	if strings.Contains(replies["PASS wrong"], "TLS required") {
+		t.Fatalf("PASS reply = %q, should reach authentication", replies["PASS wrong"])
+	}
+	if !strings.Contains(replies["PASS wrong"], "-ERR") {
+		t.Fatalf("PASS reply = %q, want -ERR", replies["PASS wrong"])
 	}
 }

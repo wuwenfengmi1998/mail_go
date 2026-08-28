@@ -142,7 +142,12 @@ func (s *POP3Server) handleConn(conn net.Conn, port int) {
 
 	// 连接追踪：注册到当前连接中心，连接结束时注销；
 	// 强制断开：关闭底层连接（STLS 后 conn 变量已指向 tlsConn，同样生效）。
-	activeConn := s.hub.Register("pop3", clientIP, port, false)
+	// 隐式 TLS 端口（POP3S）的连接本身就是 tls.Conn，此处一并识别。
+	tlsActive := false
+	if _, ok := conn.(*tls.Conn); ok {
+		tlsActive = true
+	}
+	activeConn := s.hub.Register("pop3", clientIP, port, tlsActive)
 	if activeConn != nil {
 		activeConn.SetDisconnect(func() { _ = conn.Close() })
 	}
@@ -159,7 +164,6 @@ func (s *POP3Server) handleConn(conn net.Conn, port int) {
 	reader := bufio.NewReader(conn)
 	var messages []pop3Message
 	var deleted map[int]bool
-	tlsActive := false
 
 	defer func() {
 		if activeConn != nil {
@@ -200,6 +204,14 @@ func (s *POP3Server) handleConn(conn net.Conn, port int) {
 			authUsername = arg
 			authUser, messages, deleted = s.handleUSER(conn, arg, authUser)
 		case "PASS":
+			// 明文认证限制（与 SMTP 的 AllowInsecureAuth 语义一致）：配置了
+			// TLS 且来源非本机回环时，必须先 STLS 再认证，防止密码被网络
+			// 窃听；allow_insecure_auth 配置可显式放行旧客户端。
+			if !tlsActive && !s.cfg.AllowInsecureAuth && s.tlsLoader != nil && !store.IsLoopbackIP(clientIP) {
+				authFailReason = "明文认证被拒绝（需先 STLS）"
+				sendResponse(conn, "-ERR TLS required: use STLS before authentication")
+				continue
+			}
 			authUser, messages, deleted = s.handlePASS(conn, arg, authUser)
 			if authUser == nil || authUser.ID == 0 {
 				if authFailReason == "" {

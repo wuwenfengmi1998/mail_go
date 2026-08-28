@@ -222,32 +222,35 @@
 
 ### 23. 管理员建用户/域名无格式校验（第三轮，2026-08-28）
 
-- [ ] 位置：`internal/web/handlers/admin.go`（`CreateUser`:612 / `UpdateUser`:737 / `CreateDomain`:222）
+- [x] 位置：`internal/web/handlers/admin.go`（`CreateUser`:612 / `UpdateUser`:737 / `CreateDomain`:222）
 - 现状：username 可含 `@`、空格、控制字符；域名无任何校验。用户名 `a@evil` 生成邮箱 `a@evil@example.com`，`GetByEmail` 的 `SplitN("@", 2)`（`user_store.go:75`）解析错位，认证与投递路由混乱；畸形数据也会进入 IMAP 邮箱视图。
 - 修复方案：
-  - [ ] 用户名白名单 `^[a-zA-Z0-9._-]+$`、长度 ≤64；域名小写字母数字/连字符/至少一个点、长度 ≤253。
-  - [ ] `UpdateUser` 改名/换域名同样校验；错误回显走 i18n。
+  - [x] 用户名白名单 `^[a-zA-Z0-9._-]{1,64}$`；域名按标签校验（字母/数字/连字符、标签 ≤63、总长 ≤253）。→ 实现时未强制"至少一个点"：允许 localhost 等单标签内部域名，标签格式校验已足够
+  - [x] `UpdateUser` 改名/换域名同样校验；错误回显走 i18n（新增 `renderUserFormError` 共用渲染）。
 - 验证：
-  - [ ] 单测：`a@evil`、含空格/控制字符用户名被拒；畸形域名被拒；合法输入通过。
+  - [x] 单测：`a@evil`、含空格/控制字符用户名被拒；畸形域名（首尾连字符、连续点、超长标签、非 ASCII、超总长）被拒；合法输入通过。（`admin_validation_test.go` 8 项：纯函数矩阵 + handler 拒绝/放行路径）
+- 已完成（2026-08-28）。
 
 ### 24. 密码无最小长度要求（第三轮，2026-08-28）
 
-- [ ] 位置：`internal/web/handlers/mail.go:849`（自助修改）、`internal/web/handlers/admin.go:638/771`（创建/重置）
+- [x] 位置：`internal/web/handlers/mail.go:849`（自助修改）、`internal/web/handlers/admin.go:638/771`（创建/重置）
 - 现状：新密码仅检查非空，1 位密码也接受，与系统整体安全水位不匹配。
 - 修复方案：
-  - [ ] 统一最小长度 8（NIST SP 800-63B：长度优先于复杂度），三处共用校验函数 + i18n 文案。
+  - [x] 统一最小长度 8（`minPasswordLength`，NIST SP 800-63B：长度优先于复杂度），三处共用校验 + i18n 三语文案。
 - 验证：
-  - [ ] 单测：7 位拒绝、8 位通过。
+  - [x] 单测：过短密码拒绝且旧密码保持有效。（`TestUpdateSettingsRejectsShortPassword`；管理员创建路径由 `TestCreateUserRejectsShortPassword` 覆盖）
+- 已完成（2026-08-28）。
 
 ### 25. POP3/IMAP 允许明文认证（第三轮，2026-08-28）
 
-- [ ] 位置：`internal/pop3_server/server.go:390`（`handlePASS`）、`internal/imap_server/session.go:212`（`Login`）
+- [x] 位置：`internal/pop3_server/server.go:390`（`handlePASS`）、`internal/imap_server/session.go:212`（`Login`）
 - 现状：非 TLS 连接上 USER/PASS、LOGIN 明文传输无限制，被动嗅探可截获密码。自签证书总是自动生成，STLS/STARTTLS 能力具备（POP3 CAPA 已宣告 STLS）。
 - 修复方案：
-  - [ ] 回环来源放行（本地调试）；非回环要求连接已 TLS（POP3 `tlsActive` / IMAP `NetConn()` 为 `*tls.Conn`）才接受认证，否则提示先执行 STLS/STARTTLS。
-  - [ ] 加配置项控制（默认强制），不破坏极端明文内网部署。
+  - [x] 回环来源放行（本地调试）；非回环要求连接已 TLS（POP3 `tlsActive` / IMAP `NetConn()` 为 `*tls.Conn`）才接受认证，否则提示先执行 STLS/STARTTLS。→ 新增 `store.IsLoopbackIP`；顺带修复 POP3 隐式 TLS 端口（POP3S）`tlsActive` 恒为 false 的存量缺陷（原仅 STLS 命令置位），连接中心注册的 TLS 标记同步修正
+  - [x] 加配置项控制：`[imap]/[pop3] allow_insecure_auth`（默认 false 强制 TLS 认证，极端明文内网部署可显式放行）。
 - 验证：
-  - [ ] 单测：非 TLS 非回环认证被拒并提示；TLS 后成功；回环明文可用。
+  - [x] 单测：非 TLS 非回环认证被拒并提示；`allow_insecure_auth=true` 时正常进入认证；回环明文可用（IMAP 侧为对称 6 行接线，由既有 loopback 集成测试覆盖）。（`TestPlainAuthRejectedWithoutTLSOnNonLoopback` / `TestPlainAuthAllowedWithInsecureAuthOption` / `TestIsLoopbackIP`）
+- 已完成（2026-08-28）。**部署注意**：默认行为收紧——升级后非 TLS 明文认证（非回环）将被拒绝，内网明文老客户端需改用 STARTTLS/STLS 或显式配置 `allow_insecure_auth = true`。
 
 ### 26. 加固建议（第三轮，2026-08-28，可选排期）
 
@@ -259,12 +262,13 @@
 
 ### 27. IncrementFail 并发首建窗口丢失更新（第三轮修复过程中发现，存量问题）
 
-- [ ] 位置：`internal/store/ban_store.go`（`IncrementFail`）
+- [x] 位置：`internal/store/ban_store.go`（`IncrementFail`）
 - 现状：UPDATE 未命中（RowsAffected=0）后 INSERT 用 `OnConflict DoNothing` 兜底——两个 goroutine 的 UPDATE 可都在记录存在前提交，随后 INSERT 竞争，败者被 DoNothing 吞掉、自增丢失，最终 `fail_count` 少 1。生产影响极小（仅同 IP 首次失败瞬时并发时计数少 1，后续自增自愈），但 `TestIncrementFailConcurrent`（16×5 并发，断言精确 80）会因此偶发失败：`-race` 多包并行时观察到一次；干净树验证非第三轮改动引入（改动仅新增 purge.go，未被该测试触及）。
 - 修复方案：
-  - [ ] 失败 INSERT 改为冲突时自增：`OnConflict{Columns: ip_address, DoUpdates: fail_count = fail_count + 1}`（SQLite ≥3.24 / MySQL 均支持，约 3 行改动），消除首建窗口的丢失更新。
+  - [x] 失败 INSERT 改为冲突时自增：`OnConflict{Columns: ip_address, DoUpdates: fail_count = fail_count + 1}`（SQLite ≥3.24 / MySQL 均支持），消除首建窗口的丢失更新。
 - 验证：
-  - [ ] `go test -race -count=N ./internal/store/` 多轮稳定通过。
+  - [x] `TestIncrementFailConcurrent` 在 `-race -count=5` 下稳定通过；store 包 `-race -count=1` 全量通过。
+  - [ ] 存量备注（非本轮问题）：`mailbox_store_test.go`/`user_store_authlogin_test.go` 等 4 个测试使用 `file::memory:?cache=shared` 共享内存库，`go test -count>1` 重复运行时数据残留撞唯一约束（UNIQUE domains.name）——测试非幂等，单轮跑法（-count=1，CI 默认）不受影响，后续可改为每轮唯一库名清理。
 
 ## 已确认安全、无需改动
 
@@ -335,7 +339,7 @@
 1. ~~**#20**（先修删除退配额，数据一致性基础）~~ 已完成 2026-08-28
 2. ~~**#19**（入站配额强制，依赖 #20）~~ 已完成 2026-08-28
 3. ~~**#21**（Web 预扣泄漏）~~ 已完成 2026-08-28
-4. #24、#23（一行校验类）
-5. ~~#22（OAuth2 verified）~~ 已完成 2026-08-28；#25 待修
-6. #26 按需排期
-7. #27（存量丢失更新，约 3 行改动，可顺手修）
+4. ~~#24、#23（一行校验类）~~ 已完成 2026-08-28
+5. ~~#22（OAuth2 verified）~~ 已完成 2026-08-28；~~#25（明文认证限制）~~ 已完成 2026-08-28
+6. #26 加固清单按需排期（五项独立，逐项决策）
+7. ~~#27（存量丢失更新）~~ 已完成 2026-08-28

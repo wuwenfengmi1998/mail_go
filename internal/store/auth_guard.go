@@ -19,6 +19,14 @@ func ClientIPFromAddr(addr net.Addr) string {
 	return host
 }
 
+// IsLoopbackIP 判断 IP 是否为本机回环地址（127.0.0.0/8、::1）。
+// 明文认证仅允许来自回环的连接（与 Dovecot disable_plaintext_auth 的
+// 语义一致），非回环来源要求先完成 TLS；非 IP 字符串一律视为非回环。
+func IsLoopbackIP(ip string) bool {
+	parsed := net.ParseIP(ip)
+	return parsed != nil && parsed.IsLoopback()
+}
+
 // RecordAuthFailure 记录一次登录/认证失败（Web 表单、LDAP 与 SMTP/IMAP/POP3
 // 协议层统一入口）：
 //   - 失败计数累加（每 IP 一条记录，upsert）；

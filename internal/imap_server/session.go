@@ -213,6 +213,14 @@ func (s *imapSession) Login(username, password string) error {
 	clientIP := store.ClientIPFromAddr(s.conn.NetConn().RemoteAddr())
 	now := time.Now()
 
+	// 明文认证限制（与 SMTP/POP3 策略一致）：配置了 TLS 且来源非本机
+	// 回环时，必须先 STARTTLS 再 LOGIN，防止密码被网络窃听；
+	// allow_insecure_auth 配置可显式放行旧客户端。
+	if _, tlsOn := s.conn.NetConn().(*tls.Conn); !tlsOn && !s.srv.cfg.AllowInsecureAuth && s.srv.tlsLoader != nil && !store.IsLoopbackIP(clientIP) {
+		s.recordLogin(clientIP, username, false, "明文认证被拒绝", "LOGIN 失败（需先 STARTTLS）", now)
+		return &imap.Error{Type: imap.StatusResponseTypeNo, Text: "TLS required: start TLS before authentication"}
+	}
+
 	if banned, _ := s.srv.stores.Bans.IsBanned(clientIP); banned {
 		s.recordLogin(clientIP, username, false, "IP已被封禁", "认证被拒绝（IP 已封禁）", now)
 		return imapserver.ErrAuthFailed

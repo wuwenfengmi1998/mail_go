@@ -848,6 +848,11 @@ func (h *MailHandler) UpdateSettings(c *gin.Context) {
 		return
 	}
 
+	if len(newPassword) < minPasswordLength {
+		c.HTML(http.StatusBadRequest, "settings", h.settingsData(c, userID, currentUser, i18n.T(langOf(c), "密码长度至少为 8 个字符"), ""))
+		return
+	}
+
 	if newPassword != confirmPassword {
 		c.HTML(http.StatusBadRequest, "settings", h.settingsData(c, userID, currentUser, i18n.T(langOf(c), "两次输入的密码不一致"), ""))
 		return

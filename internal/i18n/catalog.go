@@ -366,6 +366,9 @@ var en = map[string]string{
 	"取消失败: %v":                 "Cancel failed: %v",
 	"无效的队列ID":                  "Invalid queue ID",
 	"禁止访问：需要管理员权限":             "Access denied: administrator privileges required",
+	"密码长度至少为 8 个字符":            "Password must be at least 8 characters",
+	"用户名格式无效（仅限字母、数字与 . _ -）":  "Invalid username (letters, digits, dot, underscore and hyphen only)",
+	"域名格式无效":                   "Invalid domain name format",
 }
 
 // ja 日文目录：key 为界面中的原始中文字符串；缺译回退英文目录。
@@ -733,4 +736,7 @@ var ja = map[string]string{
 	"取消失败: %v":                 "キャンセルに失敗しました: %v",
 	"无效的队列ID":                  "無効なキュー ID",
 	"禁止访问：需要管理员权限":             "アクセスが拒否されました：管理者権限が必要です",
+	"密码长度至少为 8 个字符":            "パスワードは8文字以上で入力してください",
+	"用户名格式无效（仅限字母、数字与 . _ -）":  "ユーザー名の形式が無効です（英数字と . _ - のみ使用できます）",
+	"域名格式无效":                   "ドメイン名の形式が無効です",
 }

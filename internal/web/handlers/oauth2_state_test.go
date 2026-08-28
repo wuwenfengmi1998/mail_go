@@ -32,6 +32,9 @@ func testTemplateFuncs() template.FuncMap {
 		"div":     func(a, b int) int { return a / b },
 		"mod":     func(a, b int) int { return a % b },
 		"ceilDiv": func(a, b int) int { return int(math.Ceil(float64(a) / float64(b))) },
+		"durationSeconds": func(d time.Duration) int64 {
+			return int64(d / time.Second)
+		},
 		"seq": func(n int) []int {
 			r := make([]int, n)
 			for i := range r {

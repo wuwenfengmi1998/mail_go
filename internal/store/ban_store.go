@@ -163,9 +163,15 @@ func (s *banStoreGorm) IncrementFail(ip string) (int, error) {
 		return 0, res.Error
 	}
 	if res.RowsAffected == 0 {
-		// 无记录：插入首条；ip_address 唯一索引下并发插入用
-		// OnConflict DoNothing 兜底，失败方继续走下面的回读。
-		err := s.db.Clauses(clause.OnConflict{DoNothing: true}).Create(&db.BanEntry{
+		// 无记录：插入首条。并发下若记录已被其他请求抢先创建，冲突时
+		// 改为自增而非 DoNothing——否则两个 UPDATE 都在记录存在前提交时，
+		// 败者的本次自增会丢失（fail_count 少 1）。
+		err := s.db.Clauses(clause.OnConflict{
+			Columns: []clause.Column{{Name: "ip_address"}},
+			DoUpdates: clause.Assignments(map[string]interface{}{
+				"fail_count": gorm.Expr("fail_count + 1"),
+			}),
+		}).Create(&db.BanEntry{
 			IPAddress: ip,
 			FailCount: 1,
 			BanCount:  0,

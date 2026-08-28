@@ -8,6 +8,7 @@ import (
 	"net/url"
 	"os"
 	"path/filepath"
+	"regexp"
 	"strconv"
 	"strings"
 	"time"
@@ -64,6 +65,45 @@ func (h *AdminHandler) dayStartIn() time.Time {
 
 // manualBanDuration 管理员手动封禁时长（180 天，与自动封禁档位上限制一致）。
 const manualBanDuration = 180 * 24 * time.Hour
+
+// minPasswordLength 新密码最小长度（NIST SP 800-63B：长度优先于复杂度）。
+const minPasswordLength = 8
+
+// usernameRe 用户名字符集白名单：字母、数字、点、下划线、连字符，长度
+// 1-64。禁止 @ 与空白等字符——GetByEmail 按首个 @ 切分用户名与域名，
+// 含 @ 的用户名会生成 "a@b@example.com" 这类解析歧义地址。
+var usernameRe = regexp.MustCompile(`^[a-zA-Z0-9._-]{1,64}$`)
+
+// domainLabelRe 域名标签：字母/数字开头结尾，中间允许连字符。
+var domainLabelRe = regexp.MustCompile(`^[a-zA-Z0-9]([a-zA-Z0-9-]*[a-zA-Z0-9])?$`)
+
+// validDomainName 校验域名格式：标签以点分隔、总长 ≤253（允许 localhost
+// 等单标签内部域名）。
+func validDomainName(name string) bool {
+	if name == "" || len(name) > 253 {
+		return false
+	}
+	for _, label := range strings.Split(name, ".") {
+		if len(label) > 63 || !domainLabelRe.MatchString(label) {
+			return false
+		}
+	}
+	return true
+}
+
+// renderUserFormError 渲染用户表单错误页（新建/编辑共用）。
+func (h *AdminHandler) renderUserFormError(c *gin.Context, isEdit bool, user *db.User, message string) {
+	domains, _, _ := h.stores.Domains.List(1, 1000)
+	currentUser, _ := c.Get("currentUser")
+	c.HTML(http.StatusBadRequest, "admin_user_form", withLang(c, gin.H{
+		"currentUser":  currentUser,
+		"activeFolder": "users",
+		"error":        message,
+		"isEdit":       isEdit,
+		"domains":      domains,
+		"user":         user,
+	}))
+}
 
 // DisconnectConnection 强制断开指定连接并封禁其 IP（管理后台「断开并封禁」）。
 // 封禁后该 IP 的所有在线连接一并断开。
@@ -232,6 +272,24 @@ func (h *AdminHandler) CreateDomain(c *gin.Context) {
 			"currentUser":  currentUser,
 			"activeFolder": "domains",
 			"error":        i18n.T(langOf(c), "请输入域名"),
+			"isEdit":       false,
+			"domain": &db.Domain{
+				Name:       name,
+				SmtpPort:   smtpPort,
+				ImapPort:   imapPort,
+				Pop3Port:   pop3Port,
+				TlsEnabled: tlsEnabled,
+			},
+		}))
+		return
+	}
+
+	if !validDomainName(name) {
+		currentUser, _ := c.Get("currentUser")
+		c.HTML(http.StatusBadRequest, "admin_domain_form", withLang(c, gin.H{
+			"currentUser":  currentUser,
+			"activeFolder": "domains",
+			"error":        i18n.T(langOf(c), "域名格式无效"),
 			"isEdit":       false,
 			"domain": &db.Domain{
 				Name:       name,
@@ -634,6 +692,15 @@ func (h *AdminHandler) CreateUser(c *gin.Context) {
 		return
 	}
 
+	if !usernameRe.MatchString(username) {
+		h.renderUserFormError(c, false, &db.User{Username: username, DomainID: domainID, IsAdmin: isAdmin}, i18n.T(langOf(c), "用户名格式无效（仅限字母、数字与 . _ -）"))
+		return
+	}
+	if len(password) < minPasswordLength {
+		h.renderUserFormError(c, false, &db.User{Username: username, DomainID: domainID, IsAdmin: isAdmin}, i18n.T(langOf(c), "密码长度至少为 8 个字符"))
+		return
+	}
+
 	// Hash password
 	hashedPassword, err := bcrypt.GenerateFromPassword([]byte(password), bcrypt.DefaultCost)
 	if err != nil {
@@ -755,6 +822,10 @@ func (h *AdminHandler) UpdateUser(c *gin.Context) {
 	password := c.PostForm("password")
 
 	if username != "" {
+		if !usernameRe.MatchString(username) {
+			h.renderUserFormError(c, true, user, i18n.T(langOf(c), "用户名格式无效（仅限字母、数字与 . _ -）"))
+			return
+		}
 		user.Username = username
 	}
 	user.DomainID = domainID
@@ -768,6 +839,10 @@ func (h *AdminHandler) UpdateUser(c *gin.Context) {
 
 	// Update password only if a new one is provided
 	if password != "" {
+		if len(password) < minPasswordLength {
+			h.renderUserFormError(c, true, user, i18n.T(langOf(c), "密码长度至少为 8 个字符"))
+			return
+		}
 		hashedPassword, err := bcrypt.GenerateFromPassword([]byte(password), bcrypt.DefaultCost)
 		if err != nil {
 			domains, _, _ := h.stores.Domains.List(1, 1000)

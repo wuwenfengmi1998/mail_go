@@ -12,6 +12,7 @@ import (
 	"net/http/httptest"
 	"os"
 	"path/filepath"
+	"strings"
 	"testing"
 
 	"mail_go/internal/db"
@@ -20,6 +21,7 @@ import (
 	"mail_go/internal/store"
 
 	"github.com/gin-gonic/gin"
+	"golang.org/x/crypto/bcrypt"
 	"gorm.io/driver/sqlite"
 	"gorm.io/gorm"
 )
@@ -56,6 +58,7 @@ func newSendTestRouter(h *MailHandler) *gin.Engine {
 		c.Next()
 	})
 	r.POST("/compose", h.DoSend)
+	r.POST("/settings", h.UpdateSettings)
 	return r
 }
 
@@ -140,5 +143,38 @@ func TestDoSendKeepsQuotaOnSuccess(t *testing.T) {
 	content, err := os.ReadFile(filepath.Join(attDir, atts[0].FilePath))
 	if err != nil || string(content) != "hello world" {
 		t.Fatalf("attachment file missing or wrong content (err=%v)", err)
+	}
+}
+
+// TestUpdateSettingsRejectsShortPassword 验证修改密码的最小长度校验（#24）：
+// 过短密码被拒且旧密码保持有效。
+func TestUpdateSettingsRejectsShortPassword(t *testing.T) {
+	h, stores, _ := newSendTestHandler(t)
+	r := newSendTestRouter(h)
+
+	hashed, err := bcrypt.GenerateFromPassword([]byte("secret123"), bcrypt.DefaultCost)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if err := stores.Users.UpdatePassword(1, string(hashed)); err != nil {
+		t.Fatal(err)
+	}
+
+	form := strings.NewReader("old_password=secret123&new_password=short&confirm_password=short")
+	w := httptest.NewRecorder()
+	req := httptest.NewRequest(http.MethodPost, "/settings", form)
+	req.Header.Set("Content-Type", "application/x-www-form-urlencoded")
+	r.ServeHTTP(w, req)
+
+	if w.Code != http.StatusBadRequest {
+		t.Fatalf("status = %d, want 400", w.Code)
+	}
+	// 旧密码必须仍然有效（密码未被修改）
+	u, err := stores.Users.GetByID(1)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if err := bcrypt.CompareHashAndPassword([]byte(u.PasswordHash), []byte("secret123")); err != nil {
+		t.Fatal("old password should still work after rejected change")
 	}
 }
