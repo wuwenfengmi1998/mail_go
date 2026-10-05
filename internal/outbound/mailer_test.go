@@ -2,6 +2,7 @@ package outbound
 
 import (
 	"bufio"
+	"bytes"
 	"crypto/rand"
 	"crypto/rsa"
 	"crypto/tls"
@@ -9,8 +10,10 @@ import (
 	"crypto/x509/pkix"
 	"encoding/base64"
 	"encoding/pem"
+	"io"
 	"math/big"
 	"net"
+	"net/mail"
 	"strconv"
 	"strings"
 	"testing"
@@ -24,15 +27,23 @@ type fakeSMTPServer struct {
 	gotData []byte
 	cmds    []string
 	err     error
+
+	// no8BitMIME 为 true 时 EHLO 不宣告 8BITMIME（腾讯企业邮等国内邮件系统的行为）。
+	no8BitMIME bool
 }
 
 func startFakeSMTPServer(t *testing.T) *fakeSMTPServer {
+	t.Helper()
+	return startFakeSMTPServerOpts(t, false)
+}
+
+func startFakeSMTPServerOpts(t *testing.T, no8BitMIME bool) *fakeSMTPServer {
 	t.Helper()
 	ln, err := net.Listen("tcp", "127.0.0.1:0")
 	if err != nil {
 		t.Fatalf("listen: %v", err)
 	}
-	f := &fakeSMTPServer{ln: ln, done: make(chan struct{})}
+	f := &fakeSMTPServer{ln: ln, done: make(chan struct{}), no8BitMIME: no8BitMIME}
 	go f.serve()
 	t.Cleanup(func() {
 		ln.Close()
@@ -71,7 +82,11 @@ func (f *fakeSMTPServer) serve() {
 
 		switch {
 		case strings.HasPrefix(strings.ToUpper(line), "EHLO"), strings.HasPrefix(strings.ToUpper(line), "HELO"):
-			write("250-fake.test\r\n250 8BITMIME\r\n")
+			if f.no8BitMIME {
+				write("250-fake.test\r\n250 HELP\r\n")
+			} else {
+				write("250-fake.test\r\n250 8BITMIME\r\n")
+			}
 		case strings.HasPrefix(strings.ToUpper(line), "MAIL FROM"):
 			write("250 2.0.0 ok\r\n")
 		case strings.HasPrefix(strings.ToUpper(line), "RCPT TO"):
@@ -168,6 +183,55 @@ func TestMailer8BitMIME(t *testing.T) {
 	}
 	if !found {
 		t.Fatalf("expected MAIL FROM with BODY=8BITMIME, got: %v", f.cmds)
+	}
+}
+
+// 不宣告 8BITMIME 的对端（腾讯企业邮等）此前直接把邮件永久退信。
+// 修复后必须降级为 7-bit 并正常投递：这正是 plumebyte.com 退信的场景。
+func TestMailerDowngradesForServerWithout8BitMIME(t *testing.T) {
+	f := startFakeSMTPServerOpts(t, true)
+
+	m := NewMailer("mail.lmve.net", 10*time.Second)
+	m.Port = f.port()
+
+	input := []byte("From: a@lmve.net\r\n" +
+		"To: b@fake.test\r\n" +
+		"Subject: =?UTF-8?B?5rWL6K+V?=\r\n" +
+		"Content-Type: text/plain; charset=UTF-8\r\n" +
+		"Content-Transfer-Encoding: 8bit\r\n" +
+		"\r\n" +
+		"你好，世界\r\n")
+	if _, err := m.deliverToHost("127.0.0.1", "a@lmve.net", "b@fake.test", input); err != nil {
+		t.Fatalf("deliverToHost must downgrade, not bounce: %v", err)
+	}
+
+	// 线上数据必须不含任何 8-bit 字节，且不得附带 BODY=8BITMIME。
+	if is8Bit(f.gotData) {
+		t.Fatalf("wire data still contains 8-bit bytes:\n%s", f.gotData)
+	}
+	for _, cmd := range f.cmds {
+		if strings.HasPrefix(strings.ToUpper(cmd), "MAIL FROM") &&
+			strings.Contains(strings.ToUpper(cmd), "BODY=8BITMIME") {
+			t.Fatalf("must not request 8BITMIME from a server that does not advertise it: %v", f.cmds)
+		}
+	}
+
+	msg, err := mail.ReadMessage(bytes.NewReader(f.gotData))
+	if err != nil {
+		t.Fatalf("read delivered message: %v", err)
+	}
+	cte := msg.Header.Get("Content-Transfer-Encoding")
+	if !strings.EqualFold(cte, "quoted-printable") {
+		t.Fatalf("expected quoted-printable after downgrade, got %q", cte)
+	}
+	rawBody, err := io.ReadAll(msg.Body)
+	if err != nil {
+		t.Fatalf("read body: %v", err)
+	}
+	// net/mail 不会自动解码 quoted-printable，这里显式解码。
+	body := decodeCTE(t, cte, rawBody)
+	if got := strings.TrimRight(string(body), "\r\n"); got != "你好，世界" {
+		t.Fatalf("body lost content: %q", got)
 	}
 }
 

@@ -321,13 +321,19 @@ func (m *Mailer) smtpTransaction(host string, port int, implicitTLS, startTLS bo
 	}
 
 	// MAIL FROM with BODY=8BITMIME when the message contains 8-bit bytes and
-	// the remote server supports it.
+	// the remote server supports it. When it does not, downgrade the message to
+	// 7-bit instead of bouncing: RFC 6152 explicitly allows the MIME conversion,
+	// and a bounce here is a permanent failure the sender cannot fix.
 	mailCmd := "MAIL FROM:<%s>"
 	if is8Bit(data) {
 		if _, ok := c.exts["8BITMIME"]; ok {
 			mailCmd = "MAIL FROM:<%s> BODY=8BITMIME"
 		} else {
-			return "", newPermError("%s does not advertise 8BITMIME and the message contains 8-bit data", host)
+			enc, ok := DowngradeTo7Bit(data)
+			if !ok || is8Bit(enc) {
+				return "", newPermError("%s does not advertise 8BITMIME and the message contains 8-bit data", host)
+			}
+			data = enc
 		}
 	}
 	if _, _, err := c.cmd(250, mailCmd, from); err != nil {
