@@ -206,11 +206,19 @@ func (m *Manager) Enqueue(senderUser *db.User, from, to string, raw []byte) (*db
 		}
 	}
 
+	// 8-bit 内容在签名前降级为 7-bit：不宣告 8BITMIME 的投递端（腾讯企业邮等）
+	// 否则只能永久退信，且降级若发生在签名之后会让 DKIM 签名失效。
+	stored := raw
+	if enc, ok := DowngradeTo7Bit(raw); ok {
+		stored = enc
+		log.Printf("outbound: %s -> %s 报文含 8-bit 内容，已降级为 7-bit（quoted-printable/base64）", from, to)
+	}
+
 	// DKIM-sign once with the sender domain's key.
-	signed, err := m.signForSender(from, raw)
+	signed, err := m.signForSender(from, stored)
 	if err != nil {
 		log.Printf("outbound: DKIM signing failed for %s: %v", from, err)
-		signed = raw
+		signed = stored
 	}
 
 	item := &db.OutboundMessage{
