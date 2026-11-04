@@ -65,6 +65,7 @@ func testTemplateFuncs() template.FuncMap {
 		"avatarStyle":  func(s string) string { return "background:#eee;color:#333" },
 		"urlPath":      func(s string) string { return url.PathEscape(s) },
 		"folderLabel":  func(lang, s string) string { return s },
+		"authLabel":    func(lang, result string) string { return result },
 	}
 }
 

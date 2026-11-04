@@ -256,7 +256,9 @@
 
 - [ ] CSP `script-src 'unsafe-inline'`（`middleware/security.go:19`）：长期改 nonce 方案，恢复 XSS 纵深防御。
 - [ ] 邮件远程图片（CSP `img-src https:`）：默认屏蔽、点击加载，防追踪像素泄露收件人 IP/UA。
-- [ ] 入站邮件 SPF/DKIM/DMARC 验证：当前伪造发件人的钓鱼邮件原样入库展示。
+- [x] 入站邮件 SPF/DKIM/DMARC 验证：当前伪造发件人的钓鱼邮件原样入库展示。
+  - 已完成（2026-11-04）：新增 `internal/mailauth`，SPF 使用 `blitiri.com.ar/go/spf`，DKIM/DMARC 复用 `go-msgauth`；仅对匿名入站本地投递校验，默认 `[smtp] inbound_auth = "tag"` 只标记不拒收（避免误伤转发邮件）。结果写入 `Authentication-Results` 头与 `Message.AuthSPF/AuthDKIM/AuthDMARC/AuthDetail`，Web 详情页展示徽标与 DMARC 失败告警，IMAP/POP3 客户端可从原始邮件头看到结果。
+  - 验证：`internal/mailauth` 单测覆盖 SPF/DKIM/DMARC 通过/失败/超时/对齐、伪造认证头剥离；`internal/smtp_server` 集成测试覆盖入站落库与头注入；`go test ./...` 通过。
 - [ ] Unix socket 0666（`web/server.go:493`）：本地多用户主机依赖目录权限兜底，可收紧 0660。
 - [ ] RawData 双份存储（附件落盘 + 整封 RawData 入库）：存储翻倍，放大 #19 的 DoS 效果。
 

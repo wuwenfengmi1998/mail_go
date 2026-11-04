@@ -67,6 +67,14 @@ type SMTPConfig struct {
 	TLSCert        string `toml:"tls_cert"`
 	TLSKey         string `toml:"tls_key"`
 	MaxMessage     int64  `toml:"max_message_bytes"`
+
+	// InboundAuth 控制入站发件人认证（SPF/DKIM/DMARC）：
+	// off 关闭；tag 校验并写入 Authentication-Results（默认，不拒收）。
+	InboundAuth string `toml:"inbound_auth"`
+	// InboundAuthTimeout 是单封邮件认证校验的 DNS 总超时（秒）。
+	InboundAuthTimeout int `toml:"inbound_auth_timeout"`
+	// InboundAuthMaxDKIM 是单封邮件最多校验的 DKIM 签名数。
+	InboundAuthMaxDKIM int `toml:"inbound_auth_max_dkim"`
 }
 
 // IMAPConfig holds IMAP server settings.
@@ -226,11 +234,14 @@ func defaultConfig() *Config {
 			Timezone:            DefaultTimezone,
 		},
 		SMTP: SMTPConfig{
-			Addr:           fmt.Sprintf(":%d", DefaultSMTPPort),
-			TLSAddr:        fmt.Sprintf(":%d", DefaultSMTPTLSPort),
-			SubmissionAddr: fmt.Sprintf(":%d", DefaultSMTPSubmitPort),
-			Domain:         "localhost",
-			MaxMessage:     64 * 1024 * 1024, // 64MB
+			Addr:               fmt.Sprintf(":%d", DefaultSMTPPort),
+			TLSAddr:            fmt.Sprintf(":%d", DefaultSMTPTLSPort),
+			SubmissionAddr:     fmt.Sprintf(":%d", DefaultSMTPSubmitPort),
+			Domain:             "localhost",
+			MaxMessage:         64 * 1024 * 1024, // 64MB
+			InboundAuth:        DefaultInboundAuth,
+			InboundAuthTimeout: DefaultInboundAuthTimeout,
+			InboundAuthMaxDKIM: DefaultInboundAuthMaxDKIM,
 		},
 		IMAP: IMAPConfig{
 			Addr:    fmt.Sprintf(":%d", DefaultIMAPPort),
@@ -310,6 +321,15 @@ func mergeDefaults(cfg *Config, defaults *Config) *Config {
 	}
 	if cfg.SMTP.MaxMessage == 0 {
 		cfg.SMTP.MaxMessage = defaults.SMTP.MaxMessage
+	}
+	if cfg.SMTP.InboundAuth == "" {
+		cfg.SMTP.InboundAuth = defaults.SMTP.InboundAuth
+	}
+	if cfg.SMTP.InboundAuthTimeout == 0 {
+		cfg.SMTP.InboundAuthTimeout = defaults.SMTP.InboundAuthTimeout
+	}
+	if cfg.SMTP.InboundAuthMaxDKIM == 0 {
+		cfg.SMTP.InboundAuthMaxDKIM = defaults.SMTP.InboundAuthMaxDKIM
 	}
 	if cfg.IMAP.Addr == "" {
 		cfg.IMAP.Addr = defaults.IMAP.Addr

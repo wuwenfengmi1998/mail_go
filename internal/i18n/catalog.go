@@ -51,6 +51,13 @@ var en = map[string]string{
 	"确定要彻底删除这封邮件吗？此操作不可恢复。": "Permanently delete this message? This cannot be undone.",
 	"删除邮件": "Delete message",
 	"抄送：":  "Cc: ",
+	"通过":   "Pass",
+	"软失败":  "Softfail",
+	"中性":   "Neutral",
+	"无记录":  "None",
+	"临时失败": "Temp error",
+	"永久失败": "Perm error",
+	"未通过发件人验证，发件人可能被伪造": "Sender authentication failed; the sender may be forged",
 
 	// ---------- 写信（compose.html） ----------
 	"发送":        "Send",
@@ -421,6 +428,13 @@ var ja = map[string]string{
 	"确定要彻底删除这封邮件吗？此操作不可恢复。": "このメールを完全に削除しますか？この操作は元に戻せません。",
 	"删除邮件": "メールを削除",
 	"抄送：":  "Cc：",
+	"通过":   "合格",
+	"软失败":  "ソフトフェイル",
+	"中性":   "ニュートラル",
+	"无记录":  "記録なし",
+	"临时失败": "一時エラー",
+	"永久失败": "恒久エラー",
+	"未通过发件人验证，发件人可能被伪造": "送信者認証に失敗しました。送信者が偽装されている可能性があります",
 
 	// ---------- 写信（compose.html） ----------
 	"发送":        "送信",

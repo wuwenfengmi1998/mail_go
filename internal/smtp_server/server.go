@@ -2,6 +2,7 @@ package smtp_server
 
 import (
 	"bytes"
+	"context"
 	"crypto/tls"
 	"fmt"
 	"io"
@@ -15,6 +16,7 @@ import (
 	"mail_go/internal/connhub"
 	"mail_go/internal/db"
 	"mail_go/internal/imap_server"
+	"mail_go/internal/mailauth"
 	"mail_go/internal/mailutil"
 	"mail_go/internal/outbound"
 	"mail_go/internal/storage"
@@ -44,12 +46,24 @@ type SMTPServer struct {
 	tlsLoader *tlsutil.Loader
 	hub       *connhub.Hub
 	pusher    imap_server.Pusher // 本地投递成功推送（IMAP 新邮件），可空
+	// authVerifier 入站 SPF/DKIM/DMARC 校验器；inbound_auth=off 时为 nil。
+	authVerifier *mailauth.Verifier
 }
 
 // NewSMTPServer creates a new SMTP server instance. tlsLoader may be nil
 // when TLS is not configured.
 func NewSMTPServer(cfg config.SMTPConfig, stores *store.Stores, attStorage *storage.AttachmentStorage, ob *outbound.Manager, tlsLoader *tlsutil.Loader, banCfg config.BanConfig, hub *connhub.Hub, pusher imap_server.Pusher) *SMTPServer {
-	return &SMTPServer{stores: stores, storage: attStorage, outbound: ob, cfg: cfg, banCfg: banCfg, tlsLoader: tlsLoader, hub: hub, pusher: pusher}
+	srv := &SMTPServer{stores: stores, storage: attStorage, outbound: ob, cfg: cfg, banCfg: banCfg, tlsLoader: tlsLoader, hub: hub, pusher: pusher}
+	switch strings.ToLower(strings.TrimSpace(cfg.InboundAuth)) {
+	case config.InboundAuthOff:
+		// 显式关闭，不创建校验器
+	case config.InboundAuthTag, "":
+		srv.authVerifier = mailauth.New(cfg.Domain, time.Duration(cfg.InboundAuthTimeout)*time.Second, cfg.InboundAuthMaxDKIM)
+	default:
+		log.Printf("SMTP: 未知的 inbound_auth 模式 %q，已按 tag 处理", cfg.InboundAuth)
+		srv.authVerifier = mailauth.New(cfg.Domain, time.Duration(cfg.InboundAuthTimeout)*time.Second, cfg.InboundAuthMaxDKIM)
+	}
+	return srv
 }
 
 func (s *SMTPServer) tlsConfig() (*tls.Config, error) {
@@ -129,6 +143,7 @@ func (be *smtpBackend) NewSession(c *smtp.Conn) (smtp.Session, error) {
 		startedAt: time.Now(),
 		port:      be.server.sessionPort(be.mode),
 		conn:      conn,
+		smtpConn:  c,
 	}, nil
 }
 
@@ -184,6 +199,8 @@ type smtpSession struct {
 
 	// 连接追踪
 	conn *connhub.Conn
+	// smtpConn 是 go-smtp 的底层连接，Data 阶段用于读取 HELO 主机名。
+	smtpConn *smtp.Conn
 }
 
 // AuthMechanisms returns supported SMTP AUTH mechanisms.
@@ -324,7 +341,9 @@ func (s *smtpSession) localUserByEmail(email string) (*db.User, error) {
 // External recipients (authenticated sessions only) are queued for
 // outbound delivery.
 func (s *smtpSession) Data(r io.Reader) error {
-	s.conn.Touch()
+	if s.conn != nil {
+		s.conn.Touch()
+	}
 	if len(s.rcpts) == 0 {
 		s.recordFail("未指定收件人")
 		return fmt.Errorf("no accepted recipients")
@@ -340,6 +359,22 @@ func (s *smtpSession) Data(r io.Reader) error {
 	if err != nil {
 		s.recordFail("邮件格式解析失败")
 		return err
+	}
+
+	// 入站发件人认证：SPF/DKIM/DMARC 仅做校验与标记，不拒收邮件。
+	// 认证提交（本地用户）跳过；无本地收件人时无需校验。
+	if s.mode == smtpModeInbound && !s.authenticated && len(s.localRcpts) > 0 && s.backend.server.authVerifier != nil {
+		helo := ""
+		if s.smtpConn != nil {
+			helo = s.smtpConn.Hostname()
+		}
+		authRes := s.backend.server.authVerifier.Verify(context.Background(), data, net.ParseIP(s.clientIP), helo, s.from)
+		parsed.authSPF = authRes.SPF
+		parsed.authDKIM = authRes.DKIM
+		parsed.authDMARC = authRes.DMARC
+		parsed.authDetail = authRes.Detail
+		data = mailauth.PrependAuthenticationResults(data, authRes.Header)
+		s.recordDetail(fmt.Sprintf("认证 SPF=%s DKIM=%s DMARC=%s", authRes.SPF, authRes.DKIM, authRes.DMARC))
 	}
 
 	// 附件配额：入站路径此前只记账不检查，外部匿名发件人可无限落盘直至
@@ -442,6 +477,11 @@ type parsedSMTPMessage struct {
 	htmlBody    string
 	date        time.Time
 	attachments []*parsedAttachment
+	// 入站认证结果（仅匿名入站本地投递填充）。
+	authSPF    string
+	authDKIM   string
+	authDMARC  string
+	authDetail string
 }
 
 // parsedAttachment holds an extracted MIME attachment part.
@@ -603,19 +643,23 @@ func (s *smtpSession) reconcileQuota(charged, storedByUser map[uint]int64) {
 // Mails.Create 失败时附件尚未处理，调用方应退还全部预扣量。
 func (s *smtpSession) saveMessage(userID uint, folder string, parsed *parsedSMTPMessage, data []byte, read bool) (*db.Message, int64, error) {
 	msg := &db.Message{
-		UserID:    userID,
-		MessageID: parsed.messageID,
-		Folder:    folder,
-		FromAddr:  parsed.fromAddr,
-		ToAddr:    parsed.toAddr,
-		CcAddr:    parsed.ccAddr,
-		Subject:   parsed.subject,
-		TextBody:  parsed.textBody,
-		HtmlBody:  parsed.htmlBody,
-		RawData:   string(data),
-		IsRead:    read,
-		IsFlagged: false,
-		Date:      parsed.date,
+		UserID:     userID,
+		MessageID:  parsed.messageID,
+		Folder:     folder,
+		FromAddr:   parsed.fromAddr,
+		ToAddr:     parsed.toAddr,
+		CcAddr:     parsed.ccAddr,
+		Subject:    parsed.subject,
+		TextBody:   parsed.textBody,
+		HtmlBody:   parsed.htmlBody,
+		RawData:    string(data),
+		AuthSPF:    parsed.authSPF,
+		AuthDKIM:   parsed.authDKIM,
+		AuthDMARC:  parsed.authDMARC,
+		AuthDetail: parsed.authDetail,
+		IsRead:     read,
+		IsFlagged:  false,
+		Date:       parsed.date,
 	}
 	if err := s.backend.server.stores.Mails.Create(msg); err != nil {
 		return nil, 0, err

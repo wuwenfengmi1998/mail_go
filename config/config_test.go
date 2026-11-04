@@ -42,6 +42,15 @@ func TestLoadConfigFirstBootGeneratesSecretKey(t *testing.T) {
 	if cfg.Web.SecretKey == "" {
 		t.Fatal("secret key should be generated on first boot")
 	}
+	if cfg.SMTP.InboundAuth != DefaultInboundAuth {
+		t.Fatalf("inbound_auth = %q, want %q", cfg.SMTP.InboundAuth, DefaultInboundAuth)
+	}
+	if cfg.SMTP.InboundAuthTimeout != DefaultInboundAuthTimeout {
+		t.Fatalf("inbound_auth_timeout = %d, want %d", cfg.SMTP.InboundAuthTimeout, DefaultInboundAuthTimeout)
+	}
+	if cfg.SMTP.InboundAuthMaxDKIM != DefaultInboundAuthMaxDKIM {
+		t.Fatalf("inbound_auth_max_dkim = %d, want %d", cfg.SMTP.InboundAuthMaxDKIM, DefaultInboundAuthMaxDKIM)
+	}
 
 	// 密钥必须落盘，保证重启后会话不失效
 	data, err := os.ReadFile(path)

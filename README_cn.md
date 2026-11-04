@@ -8,6 +8,7 @@ Web 前端的布局：顶部导航 + 左侧文件夹栏 + 邮件列表三栏设�
 ## 功能特性
 
 - **邮件协议**：SMTP（发送）、IMAP（同步）、POP3（收取），均支持 TLS 加密
+- **入站发件人认证**：对匿名入站邮件执行 SPF / DKIM / DMARC 校验，结果写入 `Authentication-Results` 头并在 Web 邮件详情中展示；默认只标记不拒收，避免误伤转发邮件，可用 `[smtp] inbound_auth = "off"` 关闭
 - **外部投递**：认证用户可向外部邮箱（Gmail/Outlook 等）发送邮件，内置外发队列、**并发 worker 池投递**（默认 4 线程 + 每收件域并发上限 2）、MX 直投、STARTTLS、指数退避重试、退信通知与 DKIM 签名
 - **多语言界面（i18n）**：中文 / 英文 / 日文，在「设置」页可选择界面语言（或自动跟随浏览器 Accept-Language，英语兜底），覆盖全部用户页与管理后台、12 小时制时间与错误提示
 - **Web 邮箱**：文件夹数据驱动（Web 与 IMAP 共享 MailboxService，IMAP LIST 返回什么界面就显示什么），系统文件夹（收件箱 / 已发送 / 草稿箱 / 垃圾箱）与自定义文件夹管理、删除邮件移入垃圾箱（支持恢复 / 彻底删除 / 清空）、未读角标与搜索过滤、全选 / 批量删除、发件人头像、富文本编辑（Quill.js）、附件上传/下载
@@ -103,6 +104,9 @@ domain = "example.com"                     # 邮件域名
 tls_cert = ""                             # TLS 证书路径（留空则不启用 TLS）
 tls_key = ""                              # TLS 私钥路径
 max_message_bytes = 67108864              # 单封邮件最大 64MB
+inbound_auth = "tag"                      # 入站发件人认证：off 关闭，tag 校验并标记（默认，不拒收）
+inbound_auth_timeout = 5                  # 认证校验 DNS 总超时（秒）
+inbound_auth_max_dkim = 5                 # 单封邮件最多校验的 DKIM 签名数
 
 [imap]
 addr = ":143"                              # IMAP 明文端口

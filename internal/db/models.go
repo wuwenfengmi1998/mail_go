@@ -66,8 +66,13 @@ type Message struct {
 	TextBody  string `gorm:"type:mediumtext" json:"text_body"`
 	HtmlBody  string `gorm:"type:mediumtext" json:"html_body"`
 	RawData   string `gorm:"type:mediumtext" json:"raw_data"`
-	IsRead    bool   `gorm:"default:false" json:"is_read"`
-	IsFlagged bool   `gorm:"default:false" json:"is_flagged"`
+	// 入站发件人认证结果（SPF/DKIM/DMARC），认证提交与历史邮件为空。
+	AuthSPF    string `gorm:"size:16" json:"auth_spf"`
+	AuthDKIM   string `gorm:"size:16" json:"auth_dkim"`
+	AuthDMARC  string `gorm:"size:16" json:"auth_dmarc"`
+	AuthDetail string `gorm:"size:512" json:"auth_detail"`
+	IsRead     bool   `gorm:"default:false" json:"is_read"`
+	IsFlagged  bool   `gorm:"default:false" json:"is_flagged"`
 	// IsDeleted 持久化 IMAP \Deleted 标记（STORE +FLAGS \Deleted 写入，
 	// EXPUNGE/UID EXPUNGE 时按此删除）。此前该标记只存于内存会话
 	// （imapMailbox.deleted map），重选文件夹/重连即丢失，导致客户端

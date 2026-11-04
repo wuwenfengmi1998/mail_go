@@ -42,6 +42,22 @@ const DefaultProtocolLogKeepDays = 30
 // DefaultTimezone 是 Web 界面显示时间的默认 IANA 时区（北京时间）。
 const DefaultTimezone = "Asia/Shanghai"
 
+// Inbound sender authentication defaults.
+const (
+	// DefaultInboundAuth 默认对入站邮件做 SPF/DKIM/DMARC 校验并标记。
+	DefaultInboundAuth = "tag"
+	// DefaultInboundAuthTimeout 是认证校验的 DNS 总超时（秒）。
+	DefaultInboundAuthTimeout = 5
+	// DefaultInboundAuthMaxDKIM 是单封邮件最多校验的 DKIM 签名数。
+	DefaultInboundAuthMaxDKIM = 5
+)
+
+// Inbound authentication modes.
+const (
+	InboundAuthOff = "off"
+	InboundAuthTag = "tag"
+)
+
 // Outbound delivery concurrency defaults.
 const (
 	// DefaultOutboundWorkers 并发投递 worker 数（0/1 为串行）。

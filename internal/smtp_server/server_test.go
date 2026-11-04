@@ -2,13 +2,16 @@ package smtp_server
 
 import (
 	"bytes"
+	"context"
 	"errors"
 	"fmt"
+	"net"
 	"testing"
 	"time"
 
 	"mail_go/config"
 	"mail_go/internal/db"
+	"mail_go/internal/mailauth"
 	"mail_go/internal/storage"
 	"mail_go/internal/store"
 
@@ -17,6 +20,30 @@ import (
 	"gorm.io/driver/sqlite"
 	"gorm.io/gorm"
 )
+
+// staticResolver 提供固定的 DNS 记录，供入站认证集成测试使用。
+type staticResolver struct {
+	txt map[string][]string
+}
+
+func (r staticResolver) LookupTXT(_ context.Context, name string) ([]string, error) {
+	if v, ok := r.txt[name]; ok {
+		return v, nil
+	}
+	return nil, &net.DNSError{Err: "no such host", Name: name, IsNotFound: true}
+}
+
+func (r staticResolver) LookupMX(_ context.Context, name string) ([]*net.MX, error) {
+	return nil, &net.DNSError{Err: "no such host", Name: name, IsNotFound: true}
+}
+
+func (r staticResolver) LookupIPAddr(_ context.Context, host string) ([]net.IPAddr, error) {
+	return nil, &net.DNSError{Err: "no such host", Name: host, IsNotFound: true}
+}
+
+func (r staticResolver) LookupAddr(_ context.Context, addr string) ([]string, error) {
+	return nil, &net.DNSError{Err: "no such host", Name: addr, IsNotFound: true}
+}
 
 // testMultipartMessage builds an RFC 5322 message with one text part and one
 // base64 attachment.
@@ -344,5 +371,49 @@ func TestInboundQuotaReconcilesRefund(t *testing.T) {
 	}
 	if u.UsedBytes != 0 {
 		t.Fatalf("used_bytes = %d, want 0 after refund", u.UsedBytes)
+	}
+}
+
+// TestInboundDataAddsAuthenticationResults 验证匿名入站邮件落库时带上
+// Authentication-Results 头与 SPF/DKIM/DMARC 结果字段。
+func TestInboundDataAddsAuthenticationResults(t *testing.T) {
+	sess, stores, _, user := newQuotaTestSession(t, 1<<20, 0)
+	sess.from = "sender@example.com"
+	sess.backend.server.authVerifier = mailauth.New("example.com", time.Second, 5)
+	sess.backend.server.authVerifier.Resolver = staticResolver{txt: map[string][]string{
+		"example.com": {"v=spf1 ip4:203.0.113.10 -all"},
+	}}
+
+	raw := []byte("From: sender@example.com\r\n" +
+		"To: alice@example.com\r\n" +
+		"Subject: auth test\r\n" +
+		"\r\n" +
+		"hello auth\r\n")
+	if err := sess.Data(bytes.NewReader(raw)); err != nil {
+		t.Fatalf("Data: %v", err)
+	}
+
+	msgs, err := stores.Mails.ListAllByUserAndFolder(user.ID, "INBOX")
+	if err != nil {
+		t.Fatalf("ListAllByUserAndFolder: %v", err)
+	}
+	if len(msgs) != 1 {
+		t.Fatalf("expected 1 delivered message, got %d", len(msgs))
+	}
+	msg := msgs[0]
+	if msg.AuthSPF != mailauth.ResultPass {
+		t.Fatalf("AuthSPF = %q, want pass (detail=%q)", msg.AuthSPF, msg.AuthDetail)
+	}
+	if msg.AuthDKIM != mailauth.ResultNone {
+		t.Fatalf("AuthDKIM = %q, want none", msg.AuthDKIM)
+	}
+	if msg.AuthDMARC != mailauth.ResultNone {
+		t.Fatalf("AuthDMARC = %q, want none", msg.AuthDMARC)
+	}
+	if !bytes.Contains([]byte(msg.RawData), []byte("Authentication-Results: example.com; spf=pass")) {
+		t.Fatalf("stored message missing Authentication-Results:\n%s", msg.RawData)
+	}
+	if !bytes.Contains([]byte(msg.RawData), []byte("hello auth")) {
+		t.Fatalf("stored message lost body:\n%s", msg.RawData)
 	}
 }

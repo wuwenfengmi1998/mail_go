@@ -65,7 +65,7 @@ func TestRenderAllPages(t *testing.T) {
 		{"folder", ginH{"Lang": "zh", "currentUser": user, "messages": messages, "total": 2, "page": 1, "totalPages": 1, "folder": "Trash", "activeFolder": "Trash", "isTrash": true, "folders": folders}},
 		{"view", ginH{"Lang": "zh",
 			"currentUser": user, "activeFolder": "INBOX",
-			"message":     &db.Message{ID: 1, Folder: "INBOX", FromAddr: "=?UTF-8?B?5byg5LiJ?= <zhangsan@lmve.net>", ToAddr: "admin@lmve.net", Subject: "邮件系统部署完成通知", TextBody: "您好！您的 MailGo 邮件系统已成功部署。", HtmlBody: "", Date: now, IsRead: false},
+			"message":     &db.Message{ID: 1, Folder: "INBOX", FromAddr: "=?UTF-8?B?5byg5LiJ?= <zhangsan@lmve.net>", ToAddr: "admin@lmve.net", Subject: "邮件系统部署完成通知", TextBody: "您好！您的 MailGo 邮件系统已成功部署。", HtmlBody: "", Date: now, IsRead: false, AuthSPF: "pass", AuthDKIM: "pass", AuthDMARC: "fail", AuthDetail: "spf domain=lmve.net; dkim d=lmve.net; dmarc policy=quarantine"},
 			"attachments": attachments, "inTrash": false, "folders": folders,
 		}},
 		{"compose", ginH{"Lang": "zh",

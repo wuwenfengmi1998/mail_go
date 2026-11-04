@@ -142,6 +142,30 @@ func templateFuncs() template.FuncMap {
 		"folderLabel": func(lang, name string) string {
 			return folderLabel(lang, name)
 		},
+		// authLabel 把 SPF/DKIM/DMARC 结果值转换为界面文案。
+		"authLabel": authLabel,
+	}
+}
+
+// authLabel 把认证结果值（pass/fail/...）转换为界面显示文案。
+func authLabel(lang, result string) string {
+	switch result {
+	case "pass":
+		return i18n.T(lang, "通过")
+	case "fail":
+		return i18n.T(lang, "失败")
+	case "softfail":
+		return i18n.T(lang, "软失败")
+	case "neutral":
+		return i18n.T(lang, "中性")
+	case "none":
+		return i18n.T(lang, "无记录")
+	case "temperror":
+		return i18n.T(lang, "临时失败")
+	case "permerror":
+		return i18n.T(lang, "永久失败")
+	default:
+		return result
 	}
 }
 

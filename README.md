@@ -8,6 +8,7 @@ Web frontend layout: top navigation + left folder sidebar + mail list (three-col
 ## Features
 
 - **Mail protocols**: SMTP (send), IMAP (sync), POP3 (receive), all with TLS support
+- **Inbound sender authentication**: SPF / DKIM / DMARC verification for anonymous inbound mail, with results written to `Authentication-Results` and shown in the web mail view; tag-only by default (no rejection) to avoid breaking forwarded mail, disable with `[smtp] inbound_auth = "off"`
 - **External delivery**: authenticated users can send mail to external addresses (Gmail/Outlook, etc.), with a built-in outbound queue, **concurrent worker pool delivery** (default 4 workers + max 2 concurrent connections per recipient domain), direct MX delivery, STARTTLS, exponential backoff retry, bounce notifications and DKIM signing
 - **Multi-language UI (i18n)**: Chinese / English / Japanese, selectable in user settings (or auto-follow the browser language via Accept-Language; English is the fallback), covering all user and admin pages, 12-hour time formats (AM/PM) and error messages
 - **Web mail**: folder data-driven (Web and IMAP share the same MailboxService — whatever IMAP LIST returns is what the UI shows), system folders (Inbox / Sent / Drafts / Trash) plus custom folder management, delete moves to Trash (with restore / permanent delete / empty Trash), unread badges and search filters, select-all / batch delete, sender avatars, rich text editing (Quill.js), attachment upload/download
@@ -105,6 +106,9 @@ domain = "example.com"                     # mail domain
 tls_cert = ""                              # TLS certificate path (empty = TLS disabled)
 tls_key = ""                               # TLS private key path
 max_message_bytes = 67108864               # max 64MB per message
+inbound_auth = "tag"                       # inbound authentication: off | tag (tag = verify and annotate, default)
+inbound_auth_timeout = 5                   # total DNS timeout for authentication checks (seconds)
+inbound_auth_max_dkim = 5                  # max DKIM signatures verified per message
 
 [imap]
 addr = ":143"                              # IMAP plaintext port
