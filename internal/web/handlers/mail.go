@@ -56,12 +56,16 @@ type MailHandler struct {
 	svc *imap_server.MailboxService
 	// pusher 邮件状态变化推送（IMAP 客户端实时同步），可空
 	pusher imap_server.Pusher
+	// authServID 本地提交写入 Authentication-Results 时使用的 authserv-id，
+	// 必须与 SMTP 入站校验器一致（config.SMTP.Domain）。
+	authServID string
 }
 
 // NewMailHandler creates a new MailHandler with the given stores, attachment
-// storage, mailbox service and outbound delivery manager.
-func NewMailHandler(stores *store.Stores, attStorage *storage.AttachmentStorage, ob *outbound.Manager, svc *imap_server.MailboxService, pusher imap_server.Pusher) *MailHandler {
-	return &MailHandler{stores: stores, storage: attStorage, outbound: ob, svc: svc, pusher: pusher}
+// storage, mailbox service and outbound delivery manager. authServID is the
+// MTA identity stamped into Authentication-Results for locally submitted mail.
+func NewMailHandler(stores *store.Stores, attStorage *storage.AttachmentStorage, ob *outbound.Manager, svc *imap_server.MailboxService, pusher imap_server.Pusher, authServID string) *MailHandler {
+	return &MailHandler{stores: stores, storage: attStorage, outbound: ob, svc: svc, pusher: pusher, authServID: authServID}
 }
 
 // foldersFor 返回当前用户的侧边栏文件夹列表（与 IMAP LIST 同源：
@@ -346,6 +350,20 @@ func (h *MailHandler) DoSend(c *gin.Context) {
 			continue
 		}
 		localUsers = append(localUsers, user)
+	}
+
+	// 本地投递：用发件域 DKIM 私钥现签一封并写入可信
+	// Authentication-Results，供要求 From 已认证的下游消费者（如邮件网关）
+	// 使用。签名或自验失败时保持原样，按未认证处理，不伪造 pass。
+	if len(localUsers) > 0 {
+		domName := strings.ToLower(currentUser.Domain.Name)
+		if dom, err := h.stores.Domains.GetByName(domName); err != nil {
+			log.Printf("web: 本地提交查不到发件域 %q: %v", domName, err)
+		} else if stamped, err := outbound.SignAndStampLocalSubmission([]byte(rawMessage), fromAddr, dom, h.authServID); err != nil {
+			log.Printf("web: 本地提交签名/标记失败，按未认证处理: %v", err)
+		} else {
+			rawMessage = string(stamped)
+		}
 	}
 
 	// Queue external recipients for outbound delivery first, so that

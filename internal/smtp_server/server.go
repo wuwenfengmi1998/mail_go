@@ -377,6 +377,25 @@ func (s *smtpSession) Data(r io.Reader) error {
 		s.recordDetail(fmt.Sprintf("认证 SPF=%s DKIM=%s DMARC=%s", authRes.SPF, authRes.DKIM, authRes.DMARC))
 	}
 
+	// 本地认证提交（网页之外：SMTP AUTH 直投本地收件人）：用发件域 DKIM
+	// 私钥现签一封并写入可信 Authentication-Results，供要求 From 已认证的
+	// 下游消费者使用（匿名入站不走这里，仍由上面的 SPF/DKIM/DMARC 校验）。
+	// 签名/自验失败时按未认证处理，消息原样投递，不伪造 pass。
+	if s.authenticated && s.mode != smtpModeInbound && len(s.localRcpts) > 0 {
+		if at := strings.LastIndex(s.email, "@"); at >= 0 && at < len(s.email)-1 {
+			domName := strings.ToLower(s.email[at+1:])
+			if dom, derr := s.backend.server.stores.Domains.GetByName(domName); derr != nil {
+				log.Printf("SMTP: 本地提交查不到发件域 %q: %v", domName, derr)
+			} else if stamped, serr := outbound.SignAndStampLocalSubmission(data, s.email, dom, s.backend.server.cfg.Domain); serr != nil {
+				log.Printf("SMTP: 本地提交签名/标记失败，按未认证处理: %v", serr)
+			} else {
+				data = stamped
+				parsed.authDKIM = mailauth.ResultPass
+				parsed.authDetail = "local submission: dkim=pass"
+			}
+		}
+	}
+
 	// 附件配额：入站路径此前只记账不检查，外部匿名发件人可无限落盘直至
 	// 磁盘写满。口径与 Web 上传一致（只计附件）。任一本地收件人配额不足
 	// 则整封以 452 临时失败拒收（发件方按退避重试），避免部分投递；

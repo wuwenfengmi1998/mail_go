@@ -34,7 +34,7 @@ func newMailTestHandler(t *testing.T) (*MailHandler, *store.Stores) {
 	if err := stores.Users.Create(&db.User{ID: 1, Username: "alice", Domain: db.Domain{Name: "example.com"}, DomainID: 1}); err != nil {
 		t.Fatal(err)
 	}
-	return NewMailHandler(stores, nil, nil, imap_server.NewMailboxService(stores), nil), stores
+	return NewMailHandler(stores, nil, nil, imap_server.NewMailboxService(stores), nil, "example.com"), stores
 }
 
 // newMailTestRouter 注册删除/恢复/清空路由并注入认证上下文。

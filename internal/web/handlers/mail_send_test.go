@@ -16,10 +16,12 @@ import (
 	"testing"
 
 	"mail_go/internal/db"
+	dkimgen "mail_go/internal/dkim"
 	"mail_go/internal/imap_server"
 	"mail_go/internal/storage"
 	"mail_go/internal/store"
 
+	"github.com/emersion/go-msgauth/dkim"
 	"github.com/gin-gonic/gin"
 	"golang.org/x/crypto/bcrypt"
 	"gorm.io/driver/sqlite"
@@ -43,8 +45,23 @@ func newSendTestHandler(t *testing.T) (*MailHandler, *store.Stores, string) {
 	if err := stores.Users.Create(&db.User{ID: 2, Username: "bob", DomainID: 1}); err != nil {
 		t.Fatal(err)
 	}
+	// 给域配一对 DKIM 密钥：本地投递会现签并写 Authentication-Results。
+	privPEM, pubPEM, err := dkimgen.GenerateKeyPair()
+	if err != nil {
+		t.Fatal(err)
+	}
+	dom, err := stores.Domains.GetByName("example.com")
+	if err != nil {
+		t.Fatal(err)
+	}
+	dom.DkimSelector = "default"
+	dom.DkimPrivateKey = privPEM
+	dom.DkimPublicKey = pubPEM
+	if err := stores.Domains.Update(dom); err != nil {
+		t.Fatal(err)
+	}
 	attDir := t.TempDir()
-	return NewMailHandler(stores, storage.NewAttachmentStorage(attDir), nil, imap_server.NewMailboxService(stores), nil), stores, attDir
+	return NewMailHandler(stores, storage.NewAttachmentStorage(attDir), nil, imap_server.NewMailboxService(stores), nil, "example.com"), stores, attDir
 }
 
 func newSendTestRouter(h *MailHandler) *gin.Engine {
@@ -176,5 +193,43 @@ func TestUpdateSettingsRejectsShortPassword(t *testing.T) {
 	}
 	if err := bcrypt.CompareHashAndPassword([]byte(u.PasswordHash), []byte("secret123")); err != nil {
 		t.Fatal("old password should still work after rejected change")
+	}
+}
+
+// TestDoSendStampsLocalSubmissionAuthentication 验证网页写信本地投递时，
+// 落库消息带 DKIM 签名和 dkim=pass 的 Authentication-Results，且签名可用
+// 域公钥独立验签（不是只写了个头）。
+func TestDoSendStampsLocalSubmissionAuthentication(t *testing.T) {
+	h, stores, _ := newSendTestHandler(t)
+	r := newSendTestRouter(h)
+
+	w := httptest.NewRecorder()
+	r.ServeHTTP(w, newComposeRequest(t, "bob@example.com", nil))
+	if w.Code != http.StatusFound {
+		t.Fatalf("status = %d, want 302", w.Code)
+	}
+
+	msgs, total, err := stores.Mails.ListByUserAndFolder(2, "INBOX", 1, 10)
+	if err != nil || total != 1 || len(msgs) != 1 {
+		t.Fatalf("inbox = %d (err=%v), want 1", len(msgs), err)
+	}
+	raw := msgs[0].RawData
+	if !strings.HasPrefix(raw, "Authentication-Results: example.com; dkim=pass header.d=example.com ") {
+		t.Fatalf("missing Authentication-Results header:\n%s", raw)
+	}
+
+	dom, err := stores.Domains.GetByName("example.com")
+	if err != nil {
+		t.Fatal(err)
+	}
+	record := dkimgen.GetDKIMDNSRecord(dom.DkimPublicKey)
+	verifs, err := dkim.VerifyWithOptions(strings.NewReader(raw), &dkim.VerifyOptions{
+		LookupTXT: func(string) ([]string, error) { return []string{record}, nil },
+	})
+	if err != nil {
+		t.Fatalf("dkim.Verify: %v", err)
+	}
+	if len(verifs) == 0 || verifs[0].Err != nil || verifs[0].Domain != "example.com" {
+		t.Fatalf("signature not valid: %+v", verifs)
 	}
 }

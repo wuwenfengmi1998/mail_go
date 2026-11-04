@@ -11,6 +11,7 @@ import (
 
 	"mail_go/config"
 	"mail_go/internal/db"
+	dkimgen "mail_go/internal/dkim"
 	"mail_go/internal/mailauth"
 	"mail_go/internal/storage"
 	"mail_go/internal/store"
@@ -415,5 +416,66 @@ func TestInboundDataAddsAuthenticationResults(t *testing.T) {
 	}
 	if !bytes.Contains([]byte(msg.RawData), []byte("hello auth")) {
 		t.Fatalf("stored message lost body:\n%s", msg.RawData)
+	}
+}
+
+// TestAuthenticatedSubmissionAddsAuthenticationResults 验证 SMTP AUTH 提交
+// 给本地收件人时，落库消息带 DKIM 签名与 dkim=pass 的
+// Authentication-Results（入站匿名路径由上面的测试覆盖）。
+func TestAuthenticatedSubmissionAddsAuthenticationResults(t *testing.T) {
+	sess, stores, _, user := newQuotaTestSession(t, 1<<20, 0)
+
+	dom, err := stores.Domains.GetByName("example.com")
+	if err != nil {
+		t.Fatal(err)
+	}
+	privPEM, pubPEM, err := dkimgen.GenerateKeyPair()
+	if err != nil {
+		t.Fatal(err)
+	}
+	dom.DkimSelector = "default"
+	dom.DkimPrivateKey = privPEM
+	dom.DkimPublicKey = pubPEM
+	if err := stores.Domains.Update(dom); err != nil {
+		t.Fatal(err)
+	}
+
+	// 模拟 587/465 认证会话：mode=submission、authenticated=true，
+	// MAIL FROM 与登录用户一致（Mail() 已强制校验）。
+	sess.mode = smtpModeSubmission
+	sess.authenticated = true
+	sess.email = "alice@example.com"
+	sess.userID = user.ID
+	sess.user = user
+	sess.from = "alice@example.com"
+
+	raw := []byte("From: alice@example.com\r\n" +
+		"To: alice@example.com\r\n" +
+		"Subject: local auth\r\n" +
+		"Message-ID: <local-auth@example.com>\r\n" +
+		"\r\n" +
+		"hello local\r\n")
+	if err := sess.Data(bytes.NewReader(raw)); err != nil {
+		t.Fatalf("Data: %v", err)
+	}
+
+	msgs, err := stores.Mails.ListAllByUserAndFolder(user.ID, "INBOX")
+	if err != nil || len(msgs) != 1 {
+		t.Fatalf("inbox = %d (err=%v), want 1", len(msgs), err)
+	}
+	if msgs[0].AuthDKIM != mailauth.ResultPass {
+		t.Fatalf("AuthDKIM = %q, want pass (detail=%q)", msgs[0].AuthDKIM, msgs[0].AuthDetail)
+	}
+	if !bytes.HasPrefix([]byte(msgs[0].RawData), []byte("Authentication-Results: example.com; dkim=pass header.d=example.com ")) {
+		t.Fatalf("stored message missing Authentication-Results:\n%s", msgs[0].RawData)
+	}
+
+	// Sent 副本应同样带签名与标记。
+	sent, err := stores.Mails.ListAllByUserAndFolder(user.ID, "Sent")
+	if err != nil || len(sent) != 1 {
+		t.Fatalf("sent = %d (err=%v), want 1", len(sent), err)
+	}
+	if !bytes.Contains([]byte(sent[0].RawData), []byte("dkim=pass")) {
+		t.Fatalf("sent copy missing Authentication-Results:\n%s", sent[0].RawData)
 	}
 }
