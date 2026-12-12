@@ -157,6 +157,8 @@ export default {
       cancel: '取消',
       to: '收件人',
       toPlaceholder: '输入收件人邮箱地址',
+      recipientSuggestions: '收件人建议',
+      tabToComplete: 'Tab 补全',
       cc: '抄送',
       ccPlaceholder: '多个地址用逗号分隔（可选）',
       subject: '主题',

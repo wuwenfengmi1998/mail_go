@@ -7,6 +7,7 @@ import 'quill/dist/quill.snow.css'
 import { sendMessage } from '@/api/mail'
 import QuotaBar from '@/components/common/QuotaBar.vue'
 import MailLayout from '@/components/layout/MailLayout.vue'
+import RecipientInput from '@/components/mail/RecipientInput.vue'
 import { useAuthStore } from '@/stores/auth'
 import { useFoldersStore } from '@/stores/folders'
 import { formatBytes } from '@/utils/format'
@@ -146,20 +147,20 @@ function fileSize(size: number): string {
 
       <div class="grid gap-0 border-b border-line sm:grid-cols-[5.5rem_1fr] sm:items-center">
         <label class="whitespace-nowrap px-4 pt-3 text-xs text-content-3 sm:py-0 sm:pl-5 sm:text-sm">{{ t('mail.compose.to') }}</label>
-        <input
+        <RecipientInput
           v-model="to"
-          type="text"
           :placeholder="t('mail.compose.toPlaceholder')"
-          class="w-full border-0 bg-transparent px-4 pb-3 text-sm outline-none placeholder:text-content-3 sm:py-3 sm:pl-0"
+          :aria-label="t('mail.compose.to')"
+          :exclude="cc"
         />
       </div>
       <div class="grid gap-0 border-b border-line sm:grid-cols-[5.5rem_1fr] sm:items-center">
         <label class="whitespace-nowrap px-4 pt-3 text-xs text-content-3 sm:py-0 sm:pl-5 sm:text-sm">{{ t('mail.compose.cc') }}</label>
-        <input
+        <RecipientInput
           v-model="cc"
-          type="text"
           :placeholder="t('mail.compose.ccPlaceholder')"
-          class="w-full border-0 bg-transparent px-4 pb-3 text-sm outline-none placeholder:text-content-3 sm:py-3 sm:pl-0"
+          :aria-label="t('mail.compose.cc')"
+          :exclude="to"
         />
       </div>
       <div class="grid gap-0 border-b border-line sm:grid-cols-[5.5rem_1fr] sm:items-center">

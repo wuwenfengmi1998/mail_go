@@ -206,6 +206,7 @@ func (ws *WebServer) registerRoutes() {
 		authed.PUT("/me/language", authHandler.UpdateLanguage)
 
 		authed.GET("/folders", mailHandler.Folders)
+		authed.GET("/recipients", mailHandler.Recipients)
 		authed.GET("/folders/:name/messages", mailHandler.Folder)
 		authed.POST("/folders/:name/empty", mailHandler.EmptyFolder)
 		authed.GET("/messages/:id", mailHandler.View)

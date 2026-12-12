@@ -1,5 +1,5 @@
 import { request, requestBlob } from './http'
-import type { Folder, MessageDetail, MessageSummary, Paginated } from './types'
+import type { Folder, MessageDetail, MessageSummary, Paginated, RecipientSuggestion } from './types'
 
 export function getFolders(): Promise<{ items: Folder[] }> {
   return request<{ items: Folder[] }>('/folders')
@@ -41,6 +41,20 @@ export function emptyFolder(name: string): Promise<void> {
 
 export function sendMessage(form: FormData): Promise<{ id: number }> {
   return request<{ id: number }>('/messages', { method: 'POST', body: form })
+}
+
+export function getRecipientSuggestions(
+  query: string,
+): Promise<{ items: RecipientSuggestion[] }> {
+  const params = new URLSearchParams()
+  const trimmed = query.trim()
+  if (trimmed) {
+    params.set('q', trimmed)
+  }
+  const suffix = params.toString()
+  return request<{ items: RecipientSuggestion[] }>(
+    `/recipients${suffix ? `?${suffix}` : ''}`,
+  )
 }
 
 export function downloadAttachment(id: number): Promise<Blob> {

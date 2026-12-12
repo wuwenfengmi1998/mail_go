@@ -52,6 +52,11 @@ export interface Attachment {
   content_type: string
 }
 
+export interface RecipientSuggestion {
+  name: string
+  email: string
+}
+
 export interface MessageSummary {
   id: number
   user_id: number

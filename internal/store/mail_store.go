@@ -23,6 +23,12 @@ type MailStore interface {
 	GetByID(id uint) (*db.Message, error)
 	ListByUserAndFolder(userID uint, folder string, page, size int) ([]db.Message, int64, error)
 	ListAllByUserAndFolder(userID uint, folder string) ([]db.Message, error)
+	// SearchSentRecipients 按地址关键字查询当前用户 Sent 文件夹中的邮件，
+	// 用于写信收件人补全（只取地址与时间字段，不加载正文）。
+	SearchSentRecipients(userID uint, query string, limit int) ([]db.Message, error)
+	// SearchInboxSenders 按地址关键字查询当前用户 INBOX 中的邮件，
+	// 用于把曾经来信的发件人加入收件人补全建议。
+	SearchInboxSenders(userID uint, query string, limit int) ([]db.Message, error)
 	CountByUserAndFolder(userID uint, folder string) (int64, error)
 	MaxIDByUserAndFolder(userID uint, folder string) (uint, error)
 	MarkRead(id uint) error
@@ -194,6 +200,46 @@ func (s *mailStoreGorm) ListAllByUserAndFolder(userID uint, folder string) ([]db
 		return nil, err
 	}
 	return messages, nil
+}
+
+// SearchSentRecipients 按地址关键字查询当前用户 Sent 文件夹中的邮件。
+// query 为空时返回最近邮件；只查询补全所需字段，避免读取正文大字段。
+func (s *mailStoreGorm) SearchSentRecipients(userID uint, query string, limit int) ([]db.Message, error) {
+	var messages []db.Message
+	q := s.db.Select("id", "from_addr", "to_addr", "cc_addr", "date", "created_at").
+		Where("user_id = ? AND folder = ?", userID, "Sent")
+	if query != "" {
+		like := "%" + query + "%"
+		q = q.Where("to_addr LIKE ? OR cc_addr LIKE ?", like, like)
+	}
+	if err := q.Order("date DESC, id DESC").Limit(normalizeRecipientSearchLimit(limit)).
+		Find(&messages).Error; err != nil {
+		return nil, err
+	}
+	return messages, nil
+}
+
+// SearchInboxSenders 按地址关键字查询当前用户 INBOX 中的邮件。
+func (s *mailStoreGorm) SearchInboxSenders(userID uint, query string, limit int) ([]db.Message, error) {
+	var messages []db.Message
+	q := s.db.Select("id", "from_addr", "to_addr", "cc_addr", "date", "created_at").
+		Where("user_id = ? AND folder = ?", userID, "INBOX")
+	if query != "" {
+		q = q.Where("from_addr LIKE ?", "%"+query+"%")
+	}
+	if err := q.Order("date DESC, id DESC").Limit(normalizeRecipientSearchLimit(limit)).
+		Find(&messages).Error; err != nil {
+		return nil, err
+	}
+	return messages, nil
+}
+
+// normalizeRecipientSearchLimit 限制补全候选邮件数，避免一次拉取过多记录。
+func normalizeRecipientSearchLimit(limit int) int {
+	if limit <= 0 || limit > 1000 {
+		return 500
+	}
+	return limit
 }
 
 // CountByUserAndFolder returns the total count of messages for a user in a folder.

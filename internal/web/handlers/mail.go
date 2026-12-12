@@ -7,7 +7,9 @@ import (
 	"log"
 	"mime"
 	"net/http"
+	"net/mail"
 	"path/filepath"
+	"sort"
 	"strings"
 	"time"
 
@@ -138,6 +140,29 @@ type folderDTO struct {
 	Unseen     int64  `json:"unseen"`
 }
 
+// recipientDTO 是写信收件人补全建议。
+type recipientDTO struct {
+	Name  string `json:"name"`
+	Email string `json:"email"`
+}
+
+// recipientCandidate 汇总同一地址的历史使用情况与站内目录信息。
+type recipientCandidate struct {
+	Name        string
+	Email       string
+	LastUsed    time.Time
+	Count       int
+	HasHistory  bool
+	InDirectory bool
+}
+
+const (
+	// recipientSuggestionLimit 是单次补全返回的最大建议数。
+	recipientSuggestionLimit = 8
+	// recipientSearchLimit 是每次从历史邮件中扫描的最大候选邮件数。
+	recipientSearchLimit = 500
+)
+
 // foldersFor 返回当前用户的侧边栏文件夹列表（与 IMAP LIST 同源）。
 func (h *MailHandler) foldersFor(userID uint) []imap_server.FolderInfo {
 	infos, err := h.svc.List(userID)
@@ -194,6 +219,215 @@ func (h *MailHandler) Folders(c *gin.Context) {
 		})
 	}
 	ok(c, gin.H{"items": items})
+}
+
+// Recipients 返回写信收件人补全建议：当前用户的历史联系人、收到的发件人
+// 与站内活跃用户。只读，不修改任何邮件状态。
+func (h *MailHandler) Recipients(c *gin.Context) {
+	userID := c.GetUint("userID")
+	query := strings.TrimSpace(c.Query("q"))
+	if runes := []rune(query); len(runes) > 100 {
+		query = string(runes[:100])
+	}
+
+	searchLimit := recipientSearchLimit
+	if query == "" {
+		searchLimit = 100
+	}
+	sent, err := h.stores.Mails.SearchSentRecipients(userID, query, searchLimit)
+	if err != nil {
+		log.Printf("web: 加载已发送收件人失败 user=%d: %v", userID, err)
+		failKey(c, http.StatusInternalServerError, "load_recipients_failed", "加载收件人建议失败")
+		return
+	}
+	inbox, err := h.stores.Mails.SearchInboxSenders(userID, query, searchLimit)
+	if err != nil {
+		log.Printf("web: 加载收件箱发件人失败 user=%d: %v", userID, err)
+		failKey(c, http.StatusInternalServerError, "load_recipients_failed", "加载收件人建议失败")
+		return
+	}
+	directory, err := h.stores.Users.SearchActiveUsers(query, 50)
+	if err != nil {
+		log.Printf("web: 加载站内用户目录失败 user=%d: %v", userID, err)
+		failKey(c, http.StatusInternalServerError, "load_recipients_failed", "加载收件人建议失败")
+		return
+	}
+
+	candidates := make(map[string]*recipientCandidate)
+	for i := range sent {
+		when := messageTime(&sent[i])
+		for _, raw := range []string{sent[i].ToAddr, sent[i].CcAddr} {
+			for _, recipient := range parseRecipientList(raw) {
+				addHistoryCandidate(candidates, recipient, when)
+			}
+		}
+	}
+	for i := range inbox {
+		when := messageTime(&inbox[i])
+		for _, recipient := range parseRecipientList(inbox[i].FromAddr) {
+			addHistoryCandidate(candidates, recipient, when)
+		}
+	}
+	for i := range directory {
+		user := &directory[i]
+		if user.ID == userID || user.Domain.Name == "" {
+			continue
+		}
+		email := user.Username + "@" + user.Domain.Name
+		key := strings.ToLower(email)
+		if candidate, exists := candidates[key]; exists {
+			candidate.InDirectory = true
+			continue
+		}
+		candidates[key] = &recipientCandidate{Email: email, InDirectory: true}
+	}
+
+	ok(c, gin.H{"items": rankRecipients(candidates, query)})
+}
+
+// messageTime 返回邮件排序/最近使用时间，Date 缺失时回退到入库时间。
+func messageTime(message *db.Message) time.Time {
+	if !message.Date.IsZero() {
+		return message.Date
+	}
+	return message.CreatedAt
+}
+
+// parseRecipientList 解析地址列表，优先按 RFC 5322 解析（支持带引号
+// 的显示名），失败时回退到按逗号/分号拆分。
+func parseRecipientList(raw string) []recipientDTO {
+	raw = strings.TrimSpace(raw)
+	if raw == "" {
+		return nil
+	}
+	if addresses, err := mail.ParseAddressList(raw); err == nil {
+		items := make([]recipientDTO, 0, len(addresses))
+		for _, address := range addresses {
+			if address.Address == "" {
+				continue
+			}
+			items = append(items, recipientDTO{Name: address.Name, Email: address.Address})
+		}
+		return items
+	}
+
+	parts := strings.FieldsFunc(raw, func(r rune) bool {
+		return r == ',' || r == ';' || r == '\n' || r == '\r'
+	})
+	items := make([]recipientDTO, 0, len(parts))
+	for _, part := range parts {
+		part = strings.TrimSpace(part)
+		if part == "" {
+			continue
+		}
+		name, email := splitAddress(part)
+		email = strings.TrimSpace(email)
+		if !isLikelyEmail(email) {
+			continue
+		}
+		if strings.EqualFold(name, email) {
+			name = ""
+		}
+		items = append(items, recipientDTO{Name: name, Email: email})
+	}
+	return items
+}
+
+// isLikelyEmail 做轻量校验，过滤掉历史邮件头里的非地址文本。
+func isLikelyEmail(value string) bool {
+	at := strings.IndexByte(value, '@')
+	if at <= 0 || at == len(value)-1 {
+		return false
+	}
+	return !strings.ContainsAny(value, " \t\r\n,;<>")
+}
+
+// addHistoryCandidate 将一条历史地址合并到候选表（按小写邮箱去重）。
+func addHistoryCandidate(candidates map[string]*recipientCandidate, recipient recipientDTO, when time.Time) {
+	email := strings.TrimSpace(recipient.Email)
+	if !isLikelyEmail(email) {
+		return
+	}
+	key := strings.ToLower(email)
+	name := strings.TrimSpace(recipient.Name)
+	if strings.EqualFold(name, email) {
+		name = ""
+	}
+	if candidate, exists := candidates[key]; exists {
+		candidate.Count++
+		candidate.HasHistory = true
+		if candidate.Name == "" && name != "" {
+			candidate.Name = name
+		}
+		if candidate.LastUsed.IsZero() || when.After(candidate.LastUsed) {
+			candidate.LastUsed = when
+		}
+		return
+	}
+	candidates[key] = &recipientCandidate{
+		Name:       name,
+		Email:      email,
+		LastUsed:   when,
+		Count:      1,
+		HasHistory: true,
+	}
+}
+
+// rankRecipients 排序并截断建议：精确/前缀匹配优先，其次历史联系人、
+// 最近使用时间、使用次数，最后用地址字母序兜底。
+func rankRecipients(candidates map[string]*recipientCandidate, query string) []recipientDTO {
+	lowerQuery := strings.ToLower(query)
+	list := make([]*recipientCandidate, 0, len(candidates))
+	for _, candidate := range candidates {
+		if lowerQuery != "" {
+			emailLower := strings.ToLower(candidate.Email)
+			nameLower := strings.ToLower(candidate.Name)
+			if !strings.Contains(emailLower, lowerQuery) && !strings.Contains(nameLower, lowerQuery) {
+				continue
+			}
+		}
+		list = append(list, candidate)
+	}
+
+	sort.SliceStable(list, func(i, j int) bool {
+		a, b := list[i], list[j]
+		if lowerQuery != "" {
+			aExact := strings.EqualFold(a.Email, lowerQuery)
+			bExact := strings.EqualFold(b.Email, lowerQuery)
+			if aExact != bExact {
+				return aExact
+			}
+			aPrefix := strings.HasPrefix(strings.ToLower(a.Email), lowerQuery) ||
+				(a.Name != "" && strings.HasPrefix(strings.ToLower(a.Name), lowerQuery))
+			bPrefix := strings.HasPrefix(strings.ToLower(b.Email), lowerQuery) ||
+				(b.Name != "" && strings.HasPrefix(strings.ToLower(b.Name), lowerQuery))
+			if aPrefix != bPrefix {
+				return aPrefix
+			}
+		}
+		if a.HasHistory != b.HasHistory {
+			return a.HasHistory
+		}
+		if !a.LastUsed.Equal(b.LastUsed) {
+			return a.LastUsed.After(b.LastUsed)
+		}
+		if a.Count != b.Count {
+			return a.Count > b.Count
+		}
+		if a.InDirectory != b.InDirectory {
+			return a.InDirectory
+		}
+		return strings.ToLower(a.Email) < strings.ToLower(b.Email)
+	})
+
+	if len(list) > recipientSuggestionLimit {
+		list = list[:recipientSuggestionLimit]
+	}
+	items := make([]recipientDTO, 0, len(list))
+	for _, candidate := range list {
+		items = append(items, recipientDTO{Name: candidate.Name, Email: candidate.Email})
+	}
+	return items
 }
 
 // Folder 返回某文件夹的分页邮件列表。

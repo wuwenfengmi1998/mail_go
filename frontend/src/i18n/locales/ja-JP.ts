@@ -157,6 +157,8 @@ export default {
       cancel: 'キャンセル',
       to: '宛先',
       toPlaceholder: '宛先メールアドレスを入力',
+      recipientSuggestions: '宛先候補',
+      tabToComplete: 'Tab で補完',
       cc: 'CC',
       ccPlaceholder: '複数のアドレスはカンマで区切ります（任意）',
       subject: '件名',

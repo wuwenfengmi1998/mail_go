@@ -157,6 +157,8 @@ export default {
       cancel: 'Cancel',
       to: 'To',
       toPlaceholder: 'Recipient email address',
+      recipientSuggestions: 'Recipient suggestions',
+      tabToComplete: 'Tab to complete',
       cc: 'Cc',
       ccPlaceholder: 'Separate multiple addresses with commas (optional)',
       subject: 'Subject',

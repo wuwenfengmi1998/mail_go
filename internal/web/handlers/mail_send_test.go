@@ -76,6 +76,7 @@ func newSendTestRouter(h *MailHandler) *gin.Engine {
 		c.Next()
 	})
 	r.POST("/api/messages", h.DoSend)
+	r.GET("/api/recipients", h.Recipients)
 	r.PUT("/api/me/password", authHandler.UpdatePassword)
 	return r
 }

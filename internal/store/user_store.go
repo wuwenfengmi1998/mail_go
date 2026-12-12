@@ -28,6 +28,9 @@ type UserStore interface {
 	Delete(id uint) error
 	List(domainID uint, page, size int) ([]db.User, int64, error)
 	ListAll(page, size int) ([]db.User, int64, error)
+	// SearchActiveUsers 按用户名/域名关键字搜索可用用户（写信收件人补全用）。
+	// query 为空时返回一批活跃用户，供「从未通信过也能补全站内用户」。
+	SearchActiveUsers(query string, limit int) ([]db.User, error)
 	UpdateUsedBytes(id uint, delta int64) error
 	UpdatePassword(userID uint, hashedPassword string) error
 	// UpdateLanguage 更新用户界面语言偏好（auto | en | zh | ja）。
@@ -236,4 +239,33 @@ func (s *userStoreGorm) ListAll(page, size int) ([]db.User, int64, error) {
 		return nil, 0, err
 	}
 	return users, total, nil
+}
+
+// SearchActiveUsers 按用户名/域名关键字搜索活跃用户。
+// 查询串含 @ 时分别匹配用户名与域名，否则同时模糊匹配两者。
+func (s *userStoreGorm) SearchActiveUsers(query string, limit int) ([]db.User, error) {
+	if limit <= 0 || limit > 200 {
+		limit = 50
+	}
+	q := s.db.Model(&db.User{}).Select("users.*").Where("users.is_active = ?", true)
+	if query != "" {
+		q = q.Joins("JOIN domains ON domains.id = users.domain_id")
+		if at := strings.LastIndexByte(query, '@'); at >= 0 {
+			local, domain := query[:at], query[at+1:]
+			if local != "" {
+				q = q.Where("users.username LIKE ?", "%"+local+"%")
+			}
+			if domain != "" {
+				q = q.Where("domains.name LIKE ?", "%"+domain+"%")
+			}
+		} else {
+			like := "%" + query + "%"
+			q = q.Where("users.username LIKE ? OR domains.name LIKE ?", like, like)
+		}
+	}
+	var users []db.User
+	if err := q.Preload("Domain").Order("users.username ASC").Limit(limit).Find(&users).Error; err != nil {
+		return nil, err
+	}
+	return users, nil
 }
