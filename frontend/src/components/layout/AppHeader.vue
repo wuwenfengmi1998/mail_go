@@ -2,6 +2,7 @@
 import { onMounted, onUnmounted, ref, watch } from 'vue'
 import { useI18n } from 'vue-i18n'
 import { RouterLink, useRoute, useRouter } from 'vue-router'
+import BrandLogo from '@/components/common/BrandLogo.vue'
 import UserAvatar from '@/components/common/UserAvatar.vue'
 import { useAuthStore } from '@/stores/auth'
 import { useFoldersStore } from '@/stores/folders'
@@ -67,9 +68,9 @@ function logout() {
         class="flex shrink-0 items-center gap-2 text-lg font-bold text-accent"
       >
         <span
-          class="grid h-8 w-8 place-items-center rounded-lg bg-accent text-sm font-bold text-on-primary"
+          class="grid h-8 w-8 place-items-center rounded-lg bg-accent p-1 text-on-primary"
         >
-          ✉
+          <BrandLogo />
         </span>
         <span>{{ site.site.name }}</span>
         <em class="hidden text-xs font-normal text-content-3 not-italic sm:inline">

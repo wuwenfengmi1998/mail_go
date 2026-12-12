@@ -3,6 +3,7 @@ import { computed, ref } from 'vue'
 import { useI18n } from 'vue-i18n'
 import { useRoute, useRouter, RouterLink } from 'vue-router'
 import { ApiError } from '@/api/http'
+import BrandLogo from '@/components/common/BrandLogo.vue'
 import LanguageSwitcher from '@/components/layout/LanguageSwitcher.vue'
 import ThemeSwitcher from '@/components/layout/ThemeSwitcher.vue'
 import { useAuthStore } from '@/stores/auth'
@@ -106,7 +107,9 @@ void site.load()
         :to="{ name: 'login' }"
         class="inline-flex items-center gap-2 text-xl font-bold text-accent"
       >
-        <span class="grid h-8 w-8 place-items-center rounded-lg bg-accent text-sm font-bold text-on-primary">✉</span>
+        <span class="grid h-8 w-8 place-items-center rounded-lg bg-accent p-1 text-on-primary">
+          <BrandLogo />
+        </span>
         <span>{{ site.site.name }}</span>
       </RouterLink>
     </header>
