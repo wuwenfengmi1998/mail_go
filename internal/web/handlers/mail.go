@@ -8,12 +8,10 @@ import (
 	"mime"
 	"net/http"
 	"path/filepath"
-	"strconv"
 	"strings"
 	"time"
 
 	"mail_go/internal/db"
-	"mail_go/internal/i18n"
 	"mail_go/internal/imap_server"
 	"mail_go/internal/outbound"
 	"mail_go/internal/storage"
@@ -21,7 +19,6 @@ import (
 
 	"github.com/gin-gonic/gin"
 	"github.com/google/uuid"
-	"golang.org/x/crypto/bcrypt"
 )
 
 // pendingAttachment holds an uploaded attachment while the message is built.
@@ -47,7 +44,7 @@ func base64LineWrap(data []byte) string {
 	return sb.String()
 }
 
-// MailHandler handles mail-related routes (inbox, compose, sent, view, etc.).
+// MailHandler handles mail-related JSON APIs.
 type MailHandler struct {
 	stores   *store.Stores
 	storage  *storage.AttachmentStorage
@@ -56,20 +53,24 @@ type MailHandler struct {
 	svc *imap_server.MailboxService
 	// pusher 邮件状态变化推送（IMAP 客户端实时同步），可空
 	pusher imap_server.Pusher
-	// authServID 本地提交写入 Authentication-Results 时使用的 authserv-id，
-	// 必须与 SMTP 入站校验器一致（config.SMTP.Domain）。
+	// authServID 本地提交写入 Authentication-Results 时使用的 authserv-id。
 	authServID string
 }
 
-// NewMailHandler creates a new MailHandler with the given stores, attachment
-// storage, mailbox service and outbound delivery manager. authServID is the
-// MTA identity stamped into Authentication-Results for locally submitted mail.
+// NewMailHandler creates a new MailHandler.
 func NewMailHandler(stores *store.Stores, attStorage *storage.AttachmentStorage, ob *outbound.Manager, svc *imap_server.MailboxService, pusher imap_server.Pusher, authServID string) *MailHandler {
 	return &MailHandler{stores: stores, storage: attStorage, outbound: ob, svc: svc, pusher: pusher, authServID: authServID}
 }
 
-// foldersFor 返回当前用户的侧边栏文件夹列表（与 IMAP LIST 同源：
-// IMAP 返回什么文件夹，Web 就显示什么）。
+type folderDTO struct {
+	Name       string `json:"name"`
+	SpecialUse string `json:"special_use"`
+	Subscribed bool   `json:"subscribed"`
+	Total      int64  `json:"total"`
+	Unseen     int64  `json:"unseen"`
+}
+
+// foldersFor 返回当前用户的侧边栏文件夹列表（与 IMAP LIST 同源）。
 func (h *MailHandler) foldersFor(userID uint) []imap_server.FolderInfo {
 	infos, err := h.svc.List(userID)
 	if err != nil {
@@ -103,147 +104,98 @@ func (h *MailHandler) seqOfFolder(userID uint, folder string, msgID uint) uint32
 	return 0
 }
 
-// purgeMessages 永久删除邮件（含附件文件与配额回退），委托给与 IMAP/POP3
-// 删除路径同源的 store.PurgeMessages。
+// purgeMessages 永久删除邮件（含附件文件与配额回退）。
 func (h *MailHandler) purgeMessages(userID uint, msgs []db.Message) {
 	if err := h.stores.PurgeMessages(h.storage, userID, msgs); err != nil {
 		log.Printf("web: 删除邮件失败: %v", err)
 	}
 }
 
-// Folder renders the generic mailbox page for any folder the IMAP layer
-// exposes (INBOX / Sent / Drafts / Trash / custom mailboxes).
+// Folders 返回当前用户的文件夹及未读统计。
+func (h *MailHandler) Folders(c *gin.Context) {
+	userID := c.GetUint("userID")
+	infos := h.foldersFor(userID)
+	items := make([]folderDTO, 0, len(infos))
+	for _, info := range infos {
+		items = append(items, folderDTO{
+			Name:       info.Name,
+			SpecialUse: info.SpecialUse,
+			Subscribed: info.Subscribed,
+			Total:      info.Total,
+			Unseen:     info.Unseen,
+		})
+	}
+	ok(c, gin.H{"items": items})
+}
+
+// Folder 返回某文件夹的分页邮件列表。
 func (h *MailHandler) Folder(c *gin.Context) {
 	userID := c.GetUint("userID")
-	name, ok := h.svc.Canonical(userID, c.Param("name"))
-	if !ok {
-		c.String(http.StatusNotFound, i18n.T(langOf(c), "邮箱不存在"))
+	name, valid := h.svc.Canonical(userID, c.Param("name"))
+	if !valid {
+		failKey(c, http.StatusNotFound, "folder_not_found", "邮箱不存在")
 		return
 	}
-	page := getPageParam(c, "page", 1)
 
-	messages, total, err := h.svc.Messages(userID, name, page, 20)
+	page, size := parsePage(c, 20)
+	messages, total, err := h.svc.Messages(userID, name, page, size)
 	if err != nil {
-		c.String(http.StatusInternalServerError, i18n.TF(langOf(c), "加载邮件列表失败: %v", err))
+		failKey(c, http.StatusInternalServerError, "load_messages_failed", "加载邮件列表失败: %v", err)
 		return
 	}
 
-	totalPages := int(total) / 20
-	if int(total)%20 > 0 {
-		totalPages++
+	items := make([]messageDTO, 0, len(messages))
+	for i := range messages {
+		items = append(items, toMessageSummary(&messages[i]))
 	}
-	if totalPages < 1 {
-		totalPages = 0
-	}
-
-	currentUser, _ := c.Get("currentUser")
-	c.HTML(200, "folder", withLang(c, gin.H{
-		"currentUser":  currentUser,
-		"messages":     messages,
-		"total":        total,
-		"page":         page,
-		"pageSize":     20,
-		"totalPages":   totalPages,
-		"folder":       name,
-		"activeFolder": name,
-		"isTrash":      name == "Trash",
-		"folders":      h.foldersFor(userID),
-	}))
+	ok(c, paginated(items, total, page, size))
 }
 
-// View renders the email detail page for a specific message.
+// View 返回邮件详情（自动标记已读）。
 func (h *MailHandler) View(c *gin.Context) {
 	userID := c.GetUint("userID")
-	id, err := strconv.ParseUint(c.Param("id"), 10, 64)
+	id, valid := parseIDParam(c)
+	if !valid {
+		return
+	}
+
+	message, err := h.stores.Mails.GetByID(id)
 	if err != nil {
-		c.String(http.StatusBadRequest, i18n.T(langOf(c), "无效的邮件ID"))
+		failKey(c, http.StatusNotFound, "message_not_found", "邮件不存在")
+		return
+	}
+	if message.UserID != userID {
+		failKey(c, http.StatusForbidden, "forbidden", "禁止访问")
 		return
 	}
 
-	msg, err := h.stores.Mails.GetByID(uint(id))
-	if err != nil {
-		c.String(http.StatusNotFound, i18n.T(langOf(c), "邮件不存在"))
-		return
-	}
+	attachments, _ := h.stores.Attachments.ListByMessage(id)
 
-	// Verify the message belongs to the current user
-	if msg.UserID != userID {
-		c.String(http.StatusForbidden, i18n.T(langOf(c), "禁止访问"))
-		return
-	}
-
-	// Load attachments
-	attachments, _ := h.stores.Attachments.ListByMessage(uint(id))
-
-	// Auto mark as read
-	if !msg.IsRead {
-		if err := h.stores.Mails.MarkRead(uint(id)); err != nil {
+	if !message.IsRead {
+		if err := h.stores.Mails.MarkRead(id); err != nil {
 			log.Printf("web: 标记已读失败 msg=%d: %v", id, err)
+		} else {
+			message.IsRead = true
+			if h.pusher != nil {
+				if email := userEmailOf(c); email != "" {
+					h.pusher.PushFlagsChanged(email, message.Folder, message)
+				}
+			}
 		}
-		msg.IsRead = true
 	}
 
-	currentUser, _ := c.Get("currentUser")
-
-	c.HTML(200, "view", withLang(c, gin.H{
-		"currentUser":  currentUser,
-		"message":      msg,
-		"attachments":  attachments,
-		"activeFolder": msg.Folder,
-		"inTrash":      msg.Folder == "Trash",
-		"folders":      h.foldersFor(userID),
-	}))
+	ok(c, toMessageDetail(message, attachments, ""))
 }
 
-// Compose renders the email composition page.
-func (h *MailHandler) Compose(c *gin.Context) {
-	userID := c.GetUint("userID")
-	currentUser, _ := c.Get("currentUser")
-
-	// Get user quota info for display
-	user, _ := h.stores.Users.GetByID(userID)
-	var usedBytes int64
-	var quotaBytes int64
-	if user != nil {
-		usedBytes = user.UsedBytes
-		quotaBytes = user.QuotaBytes
-	}
-
-	c.HTML(200, "compose", withLang(c, gin.H{
-		"currentUser":  currentUser,
-		"activeFolder": "compose",
-		"error":        "",
-		"to":           c.Query("to"),
-		"subject":      c.Query("subject"),
-		"bodyContent":  "",
-		"usedBytes":    usedBytes,
-		"quotaBytes":   quotaBytes,
-		"folders":      h.foldersFor(userID),
-	}))
-}
-
-// composeData builds the shared template context for the compose page.
-func (h *MailHandler) composeData(c *gin.Context, userID uint, user *db.User, errMsg, to, subject, cc, body string) gin.H {
-	return withLang(c, gin.H{
-		"currentUser":  user,
-		"activeFolder": "compose",
-		"error":        errMsg,
-		"to":           to,
-		"subject":      subject,
-		"cc":           cc,
-		"bodyContent":  body,
-		"usedBytes":    user.UsedBytes,
-		"quotaBytes":   user.QuotaBytes,
-		"folders":      h.foldersFor(userID),
-	})
-}
-
-// DoSend processes the email composition form, sends the email via SMTP,
-// and stores the message record.
+// DoSend 处理网页写信：本地投递 + 外发入队 + Sent 副本 + 附件落库。
 func (h *MailHandler) DoSend(c *gin.Context) {
 	userID := c.GetUint("userID")
 	currentUserVal, _ := c.Get("currentUser")
-	currentUser := currentUserVal.(*db.User)
+	currentUser, _ := currentUserVal.(*db.User)
+	if currentUser == nil {
+		failKey(c, http.StatusUnauthorized, "unauthenticated", "未登录")
+		return
+	}
 
 	to := c.PostForm("to")
 	subject := c.PostForm("subject")
@@ -251,36 +203,32 @@ func (h *MailHandler) DoSend(c *gin.Context) {
 	htmlBody := c.PostForm("html_body")
 	cc := c.PostForm("cc")
 
-	if to == "" {
-		c.HTML(http.StatusBadRequest, "compose", h.composeData(c, userID, currentUser, i18n.T(langOf(c), "请输入收件人"), to, subject, cc, htmlBody))
+	if strings.TrimSpace(to) == "" {
+		failKey(c, http.StatusBadRequest, "recipient_required", "请输入收件人")
 		return
 	}
 
-	// Handle attachments and check quota
 	form, multipartErr := c.MultipartForm()
 	attachments := make([]pendingAttachment, 0)
 	// 统一配额补偿：quotaReserved 为本次预扣总量，persistedBytes 为实际
-	// 落库的附件量；函数任何路径退出（含外发入队失败/本地投递失败/Sent
-	// 副本保存失败的提前 return）都退还预扣量中未落库的部分，杜绝配额
-	// 凭空泄漏。
+	// 落库的附件量；任何路径退出都退还预扣量中未落库的部分。
 	var quotaReserved, persistedBytes int64
 	defer func() {
 		if remaining := quotaReserved - persistedBytes; remaining > 0 {
 			_ = h.stores.Users.UpdateUsedBytes(userID, -remaining)
 		}
 	}()
+
 	if multipartErr == nil {
 		files := form.File["attachments"]
 		if len(files) > 0 {
-			// 原子预扣附件配额（单条 SQL：used_bytes + n <= quota_bytes 才生效），
-			// 防止并发提交绕过配额检查（TOCTOU）。补偿由上方 defer 统一处理。
 			var totalNewSize int64
 			for _, file := range files {
 				totalNewSize += file.Size
 			}
 			reserved, err := h.stores.Users.TryReserveQuota(userID, totalNewSize)
 			if err != nil {
-				c.HTML(http.StatusInternalServerError, "compose", h.composeData(c, userID, currentUser, i18n.T(langOf(c), "配额检查失败，请稍后重试"), to, subject, cc, htmlBody))
+				failKey(c, http.StatusInternalServerError, "quota_check_failed", "配额检查失败，请稍后重试")
 				return
 			}
 			if !reserved {
@@ -289,25 +237,12 @@ func (h *MailHandler) DoSend(c *gin.Context) {
 				if user != nil {
 					usedBytes, quotaBytes = user.UsedBytes, user.QuotaBytes
 				}
-				c.HTML(http.StatusBadRequest, "compose", withLang(c, gin.H{
-					"currentUser":  currentUser,
-					"activeFolder": "compose",
-					"error":        i18n.TF(langOf(c), "附件超出配额限制。已用 %s / 总配额 %s", formatBytes(usedBytes), formatBytes(quotaBytes)),
-					"to":           to,
-					"subject":      subject,
-					"cc":           cc,
-					"bodyContent":  htmlBody,
-					"usedBytes":    usedBytes,
-					"quotaBytes":   quotaBytes,
-					"folders":      h.foldersFor(userID),
-				}))
+				failKey(c, http.StatusBadRequest, "quota_exceeded",
+					"附件超出配额限制。已用 %s / 总配额 %s", formatBytes(usedBytes), formatBytes(quotaBytes))
 				return
 			}
 			quotaReserved = totalNewSize
 
-			// Read all attachment files into memory once (used for both the
-			// MIME message body and the stored attachment records).
-			// 读取失败的文件不会落库，其份额由 defer 统一回退。
 			for _, file := range files {
 				f, err := file.Open()
 				if err != nil {
@@ -319,7 +254,6 @@ func (h *MailHandler) DoSend(c *gin.Context) {
 					continue
 				}
 
-				// Determine content type from extension
 				contentType := "application/octet-stream"
 				ext := strings.ToLower(filepath.Ext(file.Filename))
 				if ct, ok := mimeTypes[ext]; ok {
@@ -335,7 +269,6 @@ func (h *MailHandler) DoSend(c *gin.Context) {
 		}
 	}
 
-	// Build the email content
 	fromAddr := fmt.Sprintf("%s@%s", currentUser.Username, currentUser.Domain.Name)
 	messageID, rawMessage := buildOutgoingMessage(fromAddr, to, cc, subject, body, htmlBody, attachments)
 	now := time.Now()
@@ -352,9 +285,7 @@ func (h *MailHandler) DoSend(c *gin.Context) {
 		localUsers = append(localUsers, user)
 	}
 
-	// 本地投递：用发件域 DKIM 私钥现签一封并写入可信
-	// Authentication-Results，供要求 From 已认证的下游消费者（如邮件网关）
-	// 使用。签名或自验失败时保持原样，按未认证处理，不伪造 pass。
+	// 本地投递：用发件域 DKIM 私钥现签并写入可信 Authentication-Results。
 	if len(localUsers) > 0 {
 		domName := strings.ToLower(currentUser.Domain.Name)
 		if dom, err := h.stores.Domains.GetByName(domName); err != nil {
@@ -366,22 +297,20 @@ func (h *MailHandler) DoSend(c *gin.Context) {
 		}
 	}
 
-	// Queue external recipients for outbound delivery first, so that
-	// failures (rate limit, invalid address, disabled outbound) abort
-	// before any local copies are created.
+	// 先入队外发收件人，失败时不产生本地副本。
 	if len(externalRecipients) > 0 {
 		ob := h.outbound
 		if ob == nil || !ob.Enabled() {
-			c.HTML(http.StatusBadRequest, "compose", h.composeData(c, userID, currentUser, i18n.T(langOf(c), "外部投递未启用"), to, subject, cc, htmlBody))
+			failKey(c, http.StatusBadRequest, "outbound_disabled", "外部投递未启用")
 			return
 		}
 		if maxRcpt := ob.MaxRecipients(); maxRcpt > 0 && len(externalRecipients) > maxRcpt {
-			c.HTML(http.StatusBadRequest, "compose", h.composeData(c, userID, currentUser, i18n.TF(langOf(c), "外部收件人过多：最多 %d 个", maxRcpt), to, subject, cc, htmlBody))
+			failKey(c, http.StatusBadRequest, "too_many_recipients", "外部收件人过多：最多 %d 个", maxRcpt)
 			return
 		}
 		for _, rcpt := range externalRecipients {
 			if _, err := ob.Enqueue(currentUser, fromAddr, rcpt, []byte(rawMessage)); err != nil {
-				c.HTML(http.StatusBadRequest, "compose", h.composeData(c, userID, currentUser, i18n.TF(langOf(c), "外发邮件入队失败 (%s): %v", rcpt, err), to, subject, cc, htmlBody))
+				failKey(c, http.StatusBadRequest, "enqueue_failed", "外发邮件入队失败 (%s): %v", rcpt, err)
 				return
 			}
 		}
@@ -403,10 +332,9 @@ func (h *MailHandler) DoSend(c *gin.Context) {
 			IsRead:    false,
 		}
 		if createErr := h.stores.Mails.Create(inboxMsg); createErr != nil {
-			c.HTML(http.StatusInternalServerError, "compose", h.composeData(c, userID, currentUser, i18n.TF(langOf(c), "投递邮件失败: %v", createErr), to, subject, cc, htmlBody))
+			failKey(c, http.StatusInternalServerError, "deliver_failed", "投递邮件失败: %v", createErr)
 			return
 		}
-		// 本地投递成功 → IMAP 新邮件推送（IDLE 客户端实时收到通知）
 		if h.pusher != nil {
 			h.pusher.PushNewMessage(rcptUser.Username+"@"+rcptUser.Domain.Name, inboxMsg)
 		}
@@ -427,21 +355,16 @@ func (h *MailHandler) DoSend(c *gin.Context) {
 		Date:      now,
 		IsRead:    true,
 	}
-
 	if createErr := h.stores.Mails.Create(msg); createErr != nil {
-		c.HTML(http.StatusInternalServerError, "compose", h.composeData(c, userID, currentUser, i18n.TF(langOf(c), "保存邮件失败: %v", createErr), to, subject, cc, htmlBody))
+		failKey(c, http.StatusInternalServerError, "save_failed", "保存邮件失败: %v", createErr)
 		return
 	}
 
-	// Save attachment records linked to the Sent copy (bytes were already
-	// read during message construction). 配额已在前面原子预扣，落库成功
-	// 的份额记入 persistedBytes，失败份额由 defer 统一回退。
 	for _, att := range attachments {
 		relPath, err := h.storage.Save(att.filename, att.data)
 		if err != nil {
 			continue
 		}
-
 		attRecord := &db.Attachment{
 			MessageID:   msg.ID,
 			FileName:    att.filename,
@@ -455,7 +378,7 @@ func (h *MailHandler) DoSend(c *gin.Context) {
 		persistedBytes += attRecord.FileSize
 	}
 
-	c.Redirect(http.StatusFound, "/sent")
+	created(c, gin.H{"id": msg.ID, "message_id": messageID})
 }
 
 func parseAddressInput(input string) []string {
@@ -472,9 +395,7 @@ func parseAddressInput(input string) []string {
 	return addresses
 }
 
-// sanitizeHeaderField removes CR/LF/NUL from a value destined for an RFC 5322
-// message header, preventing header injection (e.g. smuggling a Bcc or
-// Reply-To header via a crafted subject or address list).
+// sanitizeHeaderField removes CR/LF/NUL from a value destined for an RFC 5322 header.
 func sanitizeHeaderField(s string) string {
 	s = strings.ReplaceAll(s, "\r", "")
 	s = strings.ReplaceAll(s, "\n", "")
@@ -482,23 +403,17 @@ func sanitizeHeaderField(s string) string {
 	return s
 }
 
-// encodeSubject prepares a subject for safe inclusion as a message header:
-// header injection characters are stripped and non-ASCII content is encoded
-// per RFC 2047.
+// encodeSubject prepares a subject for safe inclusion as a message header.
 func encodeSubject(s string) string {
 	return mime.QEncoding.Encode("utf-8", sanitizeHeaderField(s))
 }
 
-// formatContentDisposition builds a Content-Disposition header value for the
-// given filename, quoting/encoding it per RFC 2183/2231 (also neutralizes
-// CR/LF injection through crafted filenames).
+// formatContentDisposition builds a Content-Disposition header value.
 func formatContentDisposition(filename string) string {
 	return mime.FormatMediaType("attachment", map[string]string{"filename": filename})
 }
 
-// buildOutgoingMessage constructs the raw RFC 5322 message for the web
-// compose form and returns its Message-ID. All header values derived from
-// user input are sanitized to prevent CRLF header injection.
+// buildOutgoingMessage constructs the raw RFC 5322 message.
 func buildOutgoingMessage(from, to, cc, subject, body, htmlBody string, attachments []pendingAttachment) (messageID, raw string) {
 	now := time.Now()
 	messageID = fmt.Sprintf("<%s@mail_go>", uuid.New().String())
@@ -514,7 +429,6 @@ func buildOutgoingMessage(from, to, cc, subject, body, htmlBody string, attachme
 	sb.WriteString(fmt.Sprintf("Date: %s\r\n", now.Format(time.RFC1123Z)))
 	sb.WriteString("MIME-Version: 1.0\r\n")
 
-	// Attachments are wrapped in an outer multipart/mixed container.
 	outerBoundary := ""
 	hasAttachments := len(attachments) > 0
 	if hasAttachments {
@@ -524,7 +438,6 @@ func buildOutgoingMessage(from, to, cc, subject, body, htmlBody string, attachme
 		sb.WriteString(fmt.Sprintf("--%s\r\n", outerBoundary))
 	}
 
-	// Build message body with multipart/alternative if HTML is present
 	if htmlBody != "" {
 		boundary := fmt.Sprintf("----=_Part_%s", uuid.New().String())
 		sb.WriteString(fmt.Sprintf("Content-Type: multipart/alternative; boundary=\"%s\"\r\n", boundary))
@@ -543,7 +456,6 @@ func buildOutgoingMessage(from, to, cc, subject, body, htmlBody string, attachme
 		sb.WriteString("\r\n")
 	}
 
-	// Append attachment parts to the multipart/mixed container.
 	for _, att := range attachments {
 		contentType := mime.FormatMediaType(att.contentType, map[string]string{"name": att.filename})
 		sb.WriteString(fmt.Sprintf("--%s\r\n", outerBoundary))
@@ -579,85 +491,67 @@ var mimeTypes = map[string]string{
 	".csv":  "text/csv",
 }
 
-// safeRedirectPath 仅接受同站相对路径（以 / 开头且非 //），
-// 防止把用户重定向到外部站点（开放重定向）。非法值返回空串，
-// 调用方应回退到默认路径。
-func safeRedirectPath(referer string) string {
-	if referer == "" || !strings.HasPrefix(referer, "/") || strings.HasPrefix(referer, "//") {
-		return ""
-	}
-	return referer
-}
-
 // Delete 删除邮件（IMAP 语义）：非 Trash 文件夹 → 移入 Trash；
 // 已在 Trash → 彻底删除。
 func (h *MailHandler) Delete(c *gin.Context) {
 	userID := c.GetUint("userID")
-	id, err := strconv.ParseUint(c.Param("id"), 10, 64)
-	if err != nil {
-		c.String(http.StatusBadRequest, i18n.T(langOf(c), "无效的邮件ID"))
+	id, valid := parseIDParam(c)
+	if !valid {
 		return
 	}
 
-	msg, err := h.stores.Mails.GetByID(uint(id))
-	if err != nil || msg.UserID != userID {
-		c.String(http.StatusForbidden, i18n.T(langOf(c), "禁止访问"))
+	message, err := h.stores.Mails.GetByID(id)
+	if err != nil || message.UserID != userID {
+		failKey(c, http.StatusForbidden, "forbidden", "禁止访问")
 		return
 	}
 	userEmail := userEmailOf(c)
 
-	if msg.Folder == "Trash" {
-		// 垃圾箱中删除 = 彻底删除
-		seq := h.seqOfFolder(userID, msg.Folder, msg.ID)
-		h.purgeMessages(userID, []db.Message{*msg})
+	if message.Folder == "Trash" {
+		seq := h.seqOfFolder(userID, message.Folder, message.ID)
+		h.purgeMessages(userID, []db.Message{*message})
 		if h.pusher != nil && userEmail != "" {
-			h.pusher.PushExpunged(userEmail, msg.Folder, []uint32{seq})
+			h.pusher.PushExpunged(userEmail, message.Folder, []uint32{seq})
 		}
-	} else {
-		// 其余文件夹删除 = 移入垃圾箱（与 IMAP MOVE 同源语义）
-		seq := h.seqOfFolder(userID, msg.Folder, msg.ID)
-		if err := h.svc.Move(userID, []uint{msg.ID}, "Trash"); err != nil {
-			log.Printf("web: 移入垃圾箱失败 msg=%d: %v", id, err)
-			c.String(http.StatusInternalServerError, i18n.T(langOf(c), "删除失败"))
-			return
-		}
-		if h.pusher != nil && userEmail != "" {
-			h.pusher.PushExpunged(userEmail, msg.Folder, []uint32{seq})
-			h.pusher.PushNewMessage(userEmail, &db.Message{UserID: userID, Folder: "Trash"})
-		}
+		ok(c, gin.H{"action": "purged"})
+		return
 	}
 
-	// Redirect back based on the folder（仅同站相对路径，防开放重定向）
-	referer := safeRedirectPath(c.GetHeader("Referer"))
-	if referer == "" {
-		referer = "/folder/" + msg.Folder
+	seq := h.seqOfFolder(userID, message.Folder, message.ID)
+	if err := h.svc.Move(userID, []uint{message.ID}, "Trash"); err != nil {
+		log.Printf("web: 移入垃圾箱失败 msg=%d: %v", id, err)
+		failKey(c, http.StatusInternalServerError, "delete_failed", "删除失败")
+		return
 	}
-	c.Redirect(http.StatusFound, referer)
+	if h.pusher != nil && userEmail != "" {
+		h.pusher.PushExpunged(userEmail, message.Folder, []uint32{seq})
+		h.pusher.PushNewMessage(userEmail, &db.Message{UserID: userID, Folder: "Trash"})
+	}
+	ok(c, gin.H{"action": "trashed"})
 }
 
 // Restore 把垃圾箱中的邮件恢复到收件箱。
 func (h *MailHandler) Restore(c *gin.Context) {
 	userID := c.GetUint("userID")
-	id, err := strconv.ParseUint(c.Param("id"), 10, 64)
-	if err != nil {
-		c.String(http.StatusBadRequest, i18n.T(langOf(c), "无效的邮件ID"))
+	id, valid := parseIDParam(c)
+	if !valid {
 		return
 	}
 
-	msg, err := h.stores.Mails.GetByID(uint(id))
-	if err != nil || msg.UserID != userID {
-		c.String(http.StatusForbidden, i18n.T(langOf(c), "禁止访问"))
+	message, err := h.stores.Mails.GetByID(id)
+	if err != nil || message.UserID != userID {
+		failKey(c, http.StatusForbidden, "forbidden", "禁止访问")
 		return
 	}
-	if msg.Folder != "Trash" {
-		c.Redirect(http.StatusFound, "/folder/"+msg.Folder)
+	if message.Folder != "Trash" {
+		noContent(c)
 		return
 	}
 
-	seq := h.seqOfFolder(userID, "Trash", msg.ID)
-	if err := h.svc.Move(userID, []uint{msg.ID}, "INBOX"); err != nil {
+	seq := h.seqOfFolder(userID, "Trash", message.ID)
+	if err := h.svc.Move(userID, []uint{message.ID}, "INBOX"); err != nil {
 		log.Printf("web: 恢复邮件失败 msg=%d: %v", id, err)
-		c.String(http.StatusInternalServerError, i18n.T(langOf(c), "恢复失败"))
+		failKey(c, http.StatusInternalServerError, "restore_failed", "恢复失败")
 		return
 	}
 	if h.pusher != nil {
@@ -666,232 +560,113 @@ func (h *MailHandler) Restore(c *gin.Context) {
 			h.pusher.PushNewMessage(email, &db.Message{UserID: userID, Folder: "INBOX"})
 		}
 	}
-	c.Redirect(http.StatusFound, "/folder/Trash")
+	noContent(c)
 }
 
 // Purge 彻底删除一封邮件（任意文件夹）。
 func (h *MailHandler) Purge(c *gin.Context) {
 	userID := c.GetUint("userID")
-	id, err := strconv.ParseUint(c.Param("id"), 10, 64)
-	if err != nil {
-		c.String(http.StatusBadRequest, i18n.T(langOf(c), "无效的邮件ID"))
+	id, valid := parseIDParam(c)
+	if !valid {
 		return
 	}
 
-	msg, err := h.stores.Mails.GetByID(uint(id))
-	if err != nil || msg.UserID != userID {
-		c.String(http.StatusForbidden, i18n.T(langOf(c), "禁止访问"))
+	message, err := h.stores.Mails.GetByID(id)
+	if err != nil || message.UserID != userID {
+		failKey(c, http.StatusForbidden, "forbidden", "禁止访问")
 		return
 	}
 
-	seq := h.seqOfFolder(userID, msg.Folder, msg.ID)
-	h.purgeMessages(userID, []db.Message{*msg})
+	seq := h.seqOfFolder(userID, message.Folder, message.ID)
+	h.purgeMessages(userID, []db.Message{*message})
 	if h.pusher != nil {
 		if email := userEmailOf(c); email != "" {
-			h.pusher.PushExpunged(email, msg.Folder, []uint32{seq})
+			h.pusher.PushExpunged(email, message.Folder, []uint32{seq})
 		}
 	}
-
-	referer := safeRedirectPath(c.GetHeader("Referer"))
-	if referer == "" {
-		referer = "/folder/" + msg.Folder
-	}
-	c.Redirect(http.StatusFound, referer)
+	noContent(c)
 }
 
 // EmptyFolder 清空文件夹（永久删除其中全部邮件）。
 func (h *MailHandler) EmptyFolder(c *gin.Context) {
 	userID := c.GetUint("userID")
-	name, ok := h.svc.Canonical(userID, c.Param("name"))
-	if !ok {
-		c.String(http.StatusNotFound, i18n.T(langOf(c), "邮箱不存在"))
+	name, valid := h.svc.Canonical(userID, c.Param("name"))
+	if !valid {
+		failKey(c, http.StatusNotFound, "folder_not_found", "邮箱不存在")
 		return
 	}
 
-	msgs, err := h.stores.Mails.ListAllByUserAndFolder(userID, name)
+	messages, err := h.stores.Mails.ListAllByUserAndFolder(userID, name)
 	if err != nil {
-		c.String(http.StatusInternalServerError, i18n.TF(langOf(c), "清空文件夹失败: %v", err))
+		failKey(c, http.StatusInternalServerError, "empty_folder_failed", "清空文件夹失败: %v", err)
 		return
 	}
-	seqs := make([]uint32, 0, len(msgs))
-	for i := range msgs {
+	seqs := make([]uint32, 0, len(messages))
+	for i := range messages {
 		seqs = append(seqs, uint32(i+1))
 	}
-	h.purgeMessages(userID, msgs)
+	h.purgeMessages(userID, messages)
 	if h.pusher != nil {
 		if email := userEmailOf(c); email != "" {
 			h.pusher.PushExpunged(email, name, seqs)
 		}
 	}
-	c.Redirect(http.StatusFound, "/folder/"+name)
+	noContent(c)
 }
 
-// MarkRead marks a message as read.
+// MarkRead marks a message as read and pushes the flag change.
 func (h *MailHandler) MarkRead(c *gin.Context) {
 	userID := c.GetUint("userID")
-	id, err := strconv.ParseUint(c.Param("id"), 10, 64)
-	if err != nil {
-		c.String(http.StatusBadRequest, i18n.T(langOf(c), "无效的邮件ID"))
+	id, valid := parseIDParam(c)
+	if !valid {
 		return
 	}
 
-	msg, err := h.stores.Mails.GetByID(uint(id))
-	if err != nil || msg.UserID != userID {
-		c.String(http.StatusForbidden, i18n.T(langOf(c), "禁止访问"))
+	message, err := h.stores.Mails.GetByID(id)
+	if err != nil || message.UserID != userID {
+		failKey(c, http.StatusForbidden, "forbidden", "禁止访问")
 		return
 	}
 
-	_ = h.stores.Mails.MarkRead(uint(id))
-
-	// 已读变化 → 推送给该用户的其他 IMAP 客户端
+	_ = h.stores.Mails.MarkRead(id)
 	if h.pusher != nil {
-		msg.IsRead = true
-		userEmail := ""
-		if cu, ok := c.Get("currentUser"); ok {
-			if u, ok := cu.(*db.User); ok {
-				userEmail = u.Username + "@" + u.Domain.Name
-			}
-		}
-		h.pusher.PushFlagsChanged(userEmail, msg.Folder, msg)
+		message.IsRead = true
+		h.pusher.PushFlagsChanged(userEmailOf(c), message.Folder, message)
 	}
-
-	// Redirect back based on the folder（仅同站相对路径，防开放重定向）
-	referer := safeRedirectPath(c.GetHeader("Referer"))
-	if referer == "" {
-		referer = "/folder/INBOX"
-	}
-	c.Redirect(http.StatusFound, referer)
+	noContent(c)
 }
 
 // DownloadAttachment serves an attachment file for download.
 func (h *MailHandler) DownloadAttachment(c *gin.Context) {
 	userID := c.GetUint("userID")
-	id, err := strconv.ParseUint(c.Param("id"), 10, 64)
+	id, valid := parseIDParam(c)
+	if !valid {
+		return
+	}
+
+	attachment, err := h.stores.Attachments.GetByID(id)
 	if err != nil {
-		c.String(http.StatusBadRequest, i18n.T(langOf(c), "无效的附件ID"))
+		failKey(c, http.StatusNotFound, "attachment_not_found", "附件不存在")
 		return
 	}
 
-	att, err := h.stores.Attachments.GetByID(uint(id))
+	message, err := h.stores.Mails.GetByID(attachment.MessageID)
+	if err != nil || message.UserID != userID {
+		failKey(c, http.StatusForbidden, "forbidden", "禁止访问")
+		return
+	}
+
+	data, err := h.storage.Read(attachment.FilePath)
 	if err != nil {
-		c.String(http.StatusNotFound, i18n.T(langOf(c), "附件不存在"))
+		failKey(c, http.StatusInternalServerError, "read_attachment_failed", "读取附件失败")
 		return
 	}
 
-	// Verify the message belongs to the current user
-	msg, err := h.stores.Mails.GetByID(att.MessageID)
-	if err != nil || msg.UserID != userID {
-		c.String(http.StatusForbidden, i18n.T(langOf(c), "禁止访问"))
-		return
-	}
-
-	data, err := h.storage.Read(att.FilePath)
-	if err != nil {
-		c.String(http.StatusInternalServerError, i18n.T(langOf(c), "读取附件失败"))
-		return
-	}
-
-	c.Header("Content-Disposition", formatContentDisposition(att.FileName))
-	c.Data(http.StatusOK, att.ContentType, data)
-}
-
-// getPageParam extracts and validates a page query parameter.
-// Returns defaultVal if the parameter is missing or invalid.
-func getPageParam(c *gin.Context, key string, defaultVal int) int {
-	pageStr := c.Query(key)
-	if pageStr == "" {
-		return defaultVal
-	}
-	page, err := strconv.Atoi(pageStr)
-	if err != nil || page < 1 {
-		return defaultVal
-	}
-	return page
-}
-
-// Settings renders the user settings page.
-func (h *MailHandler) Settings(c *gin.Context) {
-	currentUser, _ := c.Get("currentUser")
-	userID := c.GetUint("userID")
-	c.HTML(200, "settings", withLang(c, gin.H{
-		"currentUser":  currentUser,
-		"activeFolder": "settings",
-		"error":        "",
-		"success":      "",
-		"mustChange":   c.Query("force") == "1",
-		"folders":      h.foldersFor(userID),
-	}))
-}
-
-// settingsData builds the shared template context for the settings page.
-func (h *MailHandler) settingsData(c *gin.Context, userID uint, user *db.User, errMsg, success string) gin.H {
-	return withLang(c, gin.H{
-		"currentUser":  user,
-		"activeFolder": "settings",
-		"error":        errMsg,
-		"success":      success,
-		"folders":      h.foldersFor(userID),
-	})
-}
-
-// UpdateSettings 处理设置页表单：密码修改（old_password + new_password +
-// confirm_password）与界面语言偏好（仅 language 字段）二选一提交。
-func (h *MailHandler) UpdateSettings(c *gin.Context) {
-	userID := c.GetUint("userID")
-	currentUserVal, _ := c.Get("currentUser")
-	currentUser := currentUserVal.(*db.User)
-
-	// 仅提交 language 字段 → 语言偏好更新（设置页独立表单）
-	if lang := c.PostForm("language"); lang != "" && c.PostForm("old_password") == "" {
-		if err := h.stores.Users.UpdateLanguage(userID, lang); err != nil {
-			c.HTML(http.StatusInternalServerError, "settings", h.settingsData(c, userID, currentUser, i18n.T(langOf(c), "语言偏好保存失败"), ""))
-			return
-		}
-		c.HTML(http.StatusOK, "settings", h.settingsData(c, userID, currentUser, "", i18n.T(langOf(c), "语言偏好已保存")))
-		return
-	}
-
-	oldPassword := c.PostForm("old_password")
-	newPassword := c.PostForm("new_password")
-	confirmPassword := c.PostForm("confirm_password")
-
-	// Verify old password
-	if err := bcrypt.CompareHashAndPassword([]byte(currentUser.PasswordHash), []byte(oldPassword)); err != nil {
-		c.HTML(http.StatusBadRequest, "settings", h.settingsData(c, userID, currentUser, i18n.T(langOf(c), "当前密码不正确"), ""))
-		return
-	}
-
-	if newPassword == "" {
-		c.HTML(http.StatusBadRequest, "settings", h.settingsData(c, userID, currentUser, i18n.T(langOf(c), "新密码不能为空"), ""))
-		return
-	}
-
-	if len(newPassword) < minPasswordLength {
-		c.HTML(http.StatusBadRequest, "settings", h.settingsData(c, userID, currentUser, i18n.T(langOf(c), "密码长度至少为 8 个字符"), ""))
-		return
-	}
-
-	if newPassword != confirmPassword {
-		c.HTML(http.StatusBadRequest, "settings", h.settingsData(c, userID, currentUser, i18n.T(langOf(c), "两次输入的密码不一致"), ""))
-		return
-	}
-
-	hashedPassword, err := bcrypt.GenerateFromPassword([]byte(newPassword), bcrypt.DefaultCost)
-	if err != nil {
-		c.HTML(http.StatusInternalServerError, "settings", h.settingsData(c, userID, currentUser, i18n.T(langOf(c), "密码加密失败"), ""))
-		return
-	}
-
-	if err := h.stores.Users.UpdatePassword(userID, string(hashedPassword)); err != nil {
-		c.HTML(http.StatusInternalServerError, "settings", h.settingsData(c, userID, currentUser, i18n.T(langOf(c), "密码更新失败"), ""))
-		return
-	}
-
-	c.HTML(http.StatusOK, "settings", h.settingsData(c, userID, currentUser, "", i18n.T(langOf(c), "密码修改成功")))
+	c.Header("Content-Disposition", formatContentDisposition(attachment.FileName))
+	c.Data(http.StatusOK, attachment.ContentType, data)
 }
 
 // formatBytes converts a file size in bytes to a human-readable string.
-// This is a handler-level utility that reuses the web package function.
 func formatBytes(b int64) string {
 	const unit = 1024
 	if b < unit {

@@ -1,0 +1,184 @@
+export interface SiteConfig {
+  name: string
+  timezone: string
+  oauth2_enabled: boolean
+  oauth2_provider: string
+  ldap_enabled: boolean
+}
+
+export interface DomainInfo {
+  id: number
+  name: string
+  smtp_port: number
+  imap_port: number
+  pop3_port: number
+  tls_enabled: boolean
+  tls_cert_path?: string
+  dkim_selector?: string
+  dkim_public_key?: string
+  dkim_configured?: boolean
+  tls_cert_configured?: boolean
+  tls_public_cert?: string
+  created_at?: string
+  updated_at?: string
+}
+
+export interface User {
+  id: number
+  username: string
+  email: string
+  domain: { id: number; name: string }
+  quota_bytes: number
+  used_bytes: number
+  is_active: boolean
+  is_admin: boolean
+  must_change_password: boolean
+  language: string
+  created_at: string
+}
+
+export interface Folder {
+  name: string
+  special_use: string
+  subscribed: boolean
+  total: number
+  unseen: number
+}
+
+export interface Attachment {
+  id: number
+  file_name: string
+  file_size: number
+  content_type: string
+}
+
+export interface MessageSummary {
+  id: number
+  user_id: number
+  folder: string
+  from_addr: string
+  from_name: string
+  from_email: string
+  to_addr: string
+  to_name: string
+  to_email: string
+  cc_addr: string
+  subject: string
+  snippet: string
+  has_html: boolean
+  auth_spf: string
+  auth_dkim: string
+  auth_dmarc: string
+  auth_detail: string
+  is_read: boolean
+  is_flagged: boolean
+  date: string
+  owner_username?: string
+}
+
+export interface MessageDetail extends MessageSummary {
+  text_body: string
+  html_body: string
+  attachments: Attachment[]
+}
+
+export interface Paginated<T> {
+  items: T[]
+  total: number
+  page: number
+  page_size: number
+}
+
+export interface AdminDashboard {
+  domain_count: number
+  user_count: number
+  total_mails: number
+  inbox_count: number
+  sent_count: number
+  drafts_count: number
+  trash_count: number
+  total_size: number
+  inbox_size: number
+  sent_size: number
+  today_received: number
+  today_sent: number
+  week_received: number
+  week_sent: number
+  ban_count: number
+}
+
+export interface DnsHints {
+  domain: DomainInfo
+  mx: string
+  spf: string
+  dkim: string
+  dmarc: string
+}
+
+export interface OutboundItem {
+  id: number
+  message_id: string
+  user_id: number
+  from_addr: string
+  to_addr: string
+  recipient_dom: string
+  status: string
+  attempts: number
+  next_attempt_at: string
+  last_response: string
+  last_error: string
+  completed_at: string | null
+  created_at: string
+}
+
+export interface OutboundPage extends Paginated<OutboundItem> {
+  status_counts: Record<string, number>
+}
+
+export interface BanItem {
+  id: number
+  ip_address: string
+  reason: string
+  fail_count: number
+  ban_count: number
+  expires_at: string
+  created_at: string
+  updated_at: string
+  active: boolean
+}
+
+export interface ProtocolLog {
+  id: number
+  protocol: string
+  port: number
+  client_ip: string
+  username: string
+  success: boolean
+  fail_reason: string
+  detail: string
+  msg_count: number
+  duration_ms: number
+  created_at: string
+}
+
+export interface ProtocolLogPage extends Paginated<ProtocolLog> {
+  keep_days: number
+  today_stats: Record<string, { success: number; fail: number }>
+  all_stats: Record<string, { success: number; fail: number }>
+}
+
+export interface ConnectionInfo {
+  id: number
+  protocol: string
+  ip: string
+  port: number
+  user: string
+  tls: boolean
+  connected: string
+  last_active: string
+}
+
+export interface ConnectionsPage {
+  items: ConnectionInfo[]
+  counts: { total: number; smtp: number; imap: number; pop3: number }
+}

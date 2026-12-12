@@ -1,0 +1,59 @@
+import { request, type BanInfo } from './http'
+import type { SiteConfig, User } from './types'
+
+export interface LoginResponse {
+  user: User
+}
+
+export interface BanStatus {
+  banned: boolean
+  ban?: BanInfo
+}
+
+export function getSite(): Promise<SiteConfig> {
+  return request<SiteConfig>('/site')
+}
+
+export function getBanStatus(): Promise<BanStatus> {
+  return request<BanStatus>('/ban-status')
+}
+
+export function login(email: string, password: string): Promise<LoginResponse> {
+  return request<LoginResponse>('/auth/login', {
+    method: 'POST',
+    body: JSON.stringify({ email, password }),
+  })
+}
+
+export function ldapLogin(username: string, password: string): Promise<LoginResponse> {
+  return request<LoginResponse>('/auth/ldap', {
+    method: 'POST',
+    body: JSON.stringify({ username, password }),
+  })
+}
+
+export function logout(): Promise<void> {
+  return request<void>('/auth/logout', { method: 'POST' })
+}
+
+export function getMe(): Promise<User> {
+  return request<User>('/me')
+}
+
+export function updatePassword(payload: {
+  old_password: string
+  new_password: string
+  confirm_password: string
+}): Promise<void> {
+  return request<void>('/me/password', {
+    method: 'PUT',
+    body: JSON.stringify(payload),
+  })
+}
+
+export function updateLanguage(language: string): Promise<void> {
+  return request<void>('/me/language', {
+    method: 'PUT',
+    body: JSON.stringify({ language }),
+  })
+}

@@ -6,8 +6,6 @@ package web
 import (
 	"net/http"
 	"net/http/httptest"
-	"net/url"
-	"os"
 	"path/filepath"
 	"strings"
 	"testing"
@@ -25,23 +23,13 @@ import (
 	"gorm.io/gorm"
 )
 
-func chdirRepoRoot(t *testing.T) {
-	t.Helper()
-	// NewWebServer 以相对路径加载 internal/web/templates/，
-	// 测试进程的 CWD 是 internal/web，需要切到仓库根目录。
-	if err := os.Chdir(filepath.Join("..", "..")); err != nil {
-		t.Fatalf("chdir to repo root: %v", err)
-	}
-	t.Cleanup(func() { _ = os.Chdir(filepath.Join("internal", "web")) })
-}
-
 func newTestStores(t *testing.T) *store.Stores {
 	t.Helper()
 	gdb, err := gorm.Open(sqlite.Open(filepath.Join(t.TempDir(), "test.db")), &gorm.Config{})
 	if err != nil {
 		t.Fatalf("open sqlite: %v", err)
 	}
-	if err := gdb.AutoMigrate(&db.User{}, &db.Domain{}, &db.Message{}, &db.Attachment{}, &db.BanEntry{}, &db.OutboundMessage{}, &db.Mailbox{}); err != nil {
+	if err := gdb.AutoMigrate(&db.User{}, &db.Domain{}, &db.Message{}, &db.Attachment{}, &db.BanEntry{}, &db.OutboundMessage{}, &db.ProtocolLog{}, &db.Mailbox{}, &db.MailboxState{}); err != nil {
 		t.Fatalf("migrate: %v", err)
 	}
 	return store.NewStores(gdb)
@@ -49,7 +37,6 @@ func newTestStores(t *testing.T) *store.Stores {
 
 func newTestWebServer(t *testing.T, secretKey string) (*WebServer, *store.Stores) {
 	t.Helper()
-	chdirRepoRoot(t)
 
 	stores := newTestStores(t)
 
@@ -87,10 +74,10 @@ func TestSessionSignedWithConfiguredSecretKey(t *testing.T) {
 	srv := httptest.NewServer(ws.Handler())
 	defer srv.Close()
 
-	// 登录成功 -> 返回会话 cookie（禁用自动重定向以获取原始 302 响应）
-	form := url.Values{"email": {"alice@example.com"}, "password": {"test-password-123"}}
-	loginReq, _ := http.NewRequest(http.MethodPost, srv.URL+"/login", strings.NewReader(form.Encode()))
-	loginReq.Header.Set("Content-Type", "application/x-www-form-urlencoded")
+	// 登录成功 -> 返回会话 cookie
+	loginReq, _ := http.NewRequest(http.MethodPost, srv.URL+"/api/auth/login",
+		strings.NewReader(`{"email":"alice@example.com","password":"test-password-123"}`))
+	loginReq.Header.Set("Content-Type", "application/json")
 	client := &http.Client{CheckRedirect: func(req *http.Request, via []*http.Request) error {
 		return http.ErrUseLastResponse
 	}}
@@ -99,8 +86,8 @@ func TestSessionSignedWithConfiguredSecretKey(t *testing.T) {
 		t.Fatalf("login request: %v", err)
 	}
 	defer resp.Body.Close()
-	if resp.StatusCode != http.StatusFound {
-		t.Fatalf("login status = %d, want 302", resp.StatusCode)
+	if resp.StatusCode != http.StatusOK {
+		t.Fatalf("login status = %d, want 200", resp.StatusCode)
 	}
 	var sessionCookie string
 	for _, c := range resp.Cookies() {
@@ -121,16 +108,16 @@ func TestSessionSignedWithConfiguredSecretKey(t *testing.T) {
 		t.Fatal("login should set mail_go_session cookie")
 	}
 
-	// 合法会话可以访问收件箱
-	req, _ := http.NewRequest(http.MethodGet, srv.URL+"/folder/INBOX", nil)
+	// 合法会话可以访问受保护 API
+	req, _ := http.NewRequest(http.MethodGet, srv.URL+"/api/me", nil)
 	req.AddCookie(&http.Cookie{Name: "mail_go_session", Value: sessionCookie})
 	resp2, err := client.Do(req)
 	if err != nil {
-		t.Fatalf("inbox request: %v", err)
+		t.Fatalf("me request: %v", err)
 	}
 	defer resp2.Body.Close()
 	if resp2.StatusCode != http.StatusOK {
-		t.Fatalf("inbox with valid session: status = %d, want 200", resp2.StatusCode)
+		t.Fatalf("/api/me with valid session: status = %d, want 200", resp2.StatusCode)
 	}
 }
 
@@ -151,7 +138,7 @@ func TestLegacyHardcodedKeyCannotForgeSession(t *testing.T) {
 		t.Fatalf("forge cookie: %v", err)
 	}
 
-	req, _ := http.NewRequest(http.MethodGet, srv.URL+"/folder/INBOX", nil)
+	req, _ := http.NewRequest(http.MethodGet, srv.URL+"/api/me", nil)
 	req.AddCookie(&http.Cookie{Name: "mail_go_session", Value: forged})
 	client := &http.Client{CheckRedirect: func(req *http.Request, via []*http.Request) error {
 		return http.ErrUseLastResponse
@@ -162,17 +149,13 @@ func TestLegacyHardcodedKeyCannotForgeSession(t *testing.T) {
 	}
 	defer resp.Body.Close()
 
-	// 签名校验失败 -> 未认证，必须被重定向到登录页
-	if resp.StatusCode != http.StatusFound {
-		t.Fatalf("forged legacy-key session must be rejected: status = %d, want 302 redirect to /login", resp.StatusCode)
-	}
-	if loc := resp.Header.Get("Location"); !strings.HasPrefix(loc, "/login") {
-		t.Fatalf("forged session should redirect to /login, got Location: %q", loc)
+	// 签名校验失败 -> 未认证 401
+	if resp.StatusCode != http.StatusUnauthorized {
+		t.Fatalf("forged legacy-key session must be rejected: status = %d, want 401", resp.StatusCode)
 	}
 }
 
 func TestNewWebServerRejectsBadSecretKeys(t *testing.T) {
-	chdirRepoRoot(t)
 	stores := newTestStores(t)
 	baseDir := t.TempDir()
 	attStorage := storage.NewAttachmentStorage(filepath.Join(baseDir, "attachments"))
@@ -229,7 +212,7 @@ func TestSessionAbsoluteExpiryForcesRelogin(t *testing.T) {
 	expired := time.Now().Add(-8 * 24 * time.Hour).Unix()
 	cookie := encodeSessionCookie(t, key, authCookieValues(1, expired))
 
-	req, _ := http.NewRequest(http.MethodGet, srv.URL+"/folder/INBOX", nil)
+	req, _ := http.NewRequest(http.MethodGet, srv.URL+"/api/me", nil)
 	req.AddCookie(&http.Cookie{Name: "mail_go_session", Value: cookie})
 	client := &http.Client{CheckRedirect: func(req *http.Request, via []*http.Request) error {
 		return http.ErrUseLastResponse
@@ -239,9 +222,8 @@ func TestSessionAbsoluteExpiryForcesRelogin(t *testing.T) {
 		t.Fatalf("request: %v", err)
 	}
 	defer resp.Body.Close()
-	if resp.StatusCode != http.StatusFound || !strings.HasPrefix(resp.Header.Get("Location"), "/login") {
-		t.Fatalf("expired session should redirect to /login, got %d Location=%q",
-			resp.StatusCode, resp.Header.Get("Location"))
+	if resp.StatusCode != http.StatusUnauthorized {
+		t.Fatalf("expired session should be rejected with 401, got %d", resp.StatusCode)
 	}
 }
 
@@ -254,7 +236,7 @@ func TestSessionWithinExpiryWorks(t *testing.T) {
 
 	cookie := encodeSessionCookie(t, key, authCookieValues(1, time.Now().Add(-time.Hour).Unix()))
 
-	req, _ := http.NewRequest(http.MethodGet, srv.URL+"/folder/INBOX", nil)
+	req, _ := http.NewRequest(http.MethodGet, srv.URL+"/api/me", nil)
 	req.AddCookie(&http.Cookie{Name: "mail_go_session", Value: cookie})
 	client := &http.Client{CheckRedirect: func(req *http.Request, via []*http.Request) error {
 		return http.ErrUseLastResponse
@@ -265,6 +247,6 @@ func TestSessionWithinExpiryWorks(t *testing.T) {
 	}
 	defer resp.Body.Close()
 	if resp.StatusCode != http.StatusOK {
-		t.Fatalf("fresh session should access inbox, got %d", resp.StatusCode)
+		t.Fatalf("fresh session should access /api/me, got %d", resp.StatusCode)
 	}
 }

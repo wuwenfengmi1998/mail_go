@@ -71,8 +71,8 @@ ensure_user() {
 ensure_dirs() {
     info "检查并创建关键目录 ..."
 
-    # 安装目录（含模板子目录结构）
-    mkdir -p "${INSTALL_DIR}/internal/web/templates/admin"
+    # 安装目录（前端产物已内嵌进二进制）
+    mkdir -p "${INSTALL_DIR}"
     # 配置目录
     mkdir -p "${CONFIG_DIR}"
     # 数据目录及子目录
@@ -110,6 +110,16 @@ build_binary() {
         info "代码克隆完成"
     fi
 
+    info "构建前端（Vue 3 SPA，输出到 internal/web/dist） ..."
+    cd "${BUILD_DIR}/frontend"
+    if [[ -f package-lock.json ]]; then
+        npm ci --no-audit --no-fund
+    else
+        npm install --no-audit --no-fund
+    fi
+    npm run build
+    cd "${BUILD_DIR}"
+
     info "编译 Go 项目（CGO 已启用，SQLite 依赖） ..."
     CGO_ENABLED=1 go build -ldflags="-s -w" -o mail_go .
     ok "编译完成: ${BUILD_DIR}/mail_go"
@@ -129,9 +139,7 @@ deploy_files() {
     cp -f "${BUILD_DIR}/mail_go" "${INSTALL_DIR}/mail_go"
     chmod 755 "${INSTALL_DIR}/mail_go"
 
-    # 复制模板文件（目录结构: internal/web/templates/*.html + admin/*.html）
-    cp -f "${BUILD_DIR}/internal/web/templates/"*.html "${INSTALL_DIR}/internal/web/templates/"
-    cp -f "${BUILD_DIR}/internal/web/templates/admin/"*.html "${INSTALL_DIR}/internal/web/templates/admin/"
+    # 前端构建产物已由 go:embed 打包进二进制，无需复制模板/静态目录。
 
     # 配置文件由程序首次启动时自动生成 + 缺失项自动补全，脚本不干预
     if [[ -f "${CONFIG_DIR}/mail_go.toml" ]]; then
@@ -204,6 +212,8 @@ do_install() {
     command -v git &>/dev/null || error "需要 git，请先安装"
     command -v go &>/dev/null  || error "需要 go，请先安装"
     command -v gcc &>/dev/null || error "需要 gcc（CGO/SQLite 编译依赖），请先安装"
+    command -v node &>/dev/null || error "需要 Node.js 22.18+（构建前端），请先安装"
+    command -v npm &>/dev/null  || error "需要 npm（构建前端），请先安装"
 
     # 2. 创建用户
     ensure_user
@@ -438,7 +448,7 @@ do_uninstall() {
     # 询问是否删除数据
     echo ""
     warn "以下目录包含运行数据，是否删除？"
-    echo "  [1] ${INSTALL_DIR}  (程序文件+模板)"
+    echo "  [1] ${INSTALL_DIR}  (程序文件)"
     echo "  [2] ${DATA_DIR}     (数据库+附件)"
     echo "  [3] ${CONFIG_DIR}   (配置文件)"
     echo "  [4] ${LOG_DIR}      (日志)"

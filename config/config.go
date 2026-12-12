@@ -366,9 +366,6 @@ func mergeDefaults(cfg *Config, defaults *Config) *Config {
 	if cfg.Outbound.MaxPerMin == 0 {
 		cfg.Outbound.MaxPerMin = defaults.Outbound.MaxPerMin
 	}
-	if cfg.Outbound.MaxPerDay == 0 {
-		cfg.Outbound.MaxPerDay = defaults.Outbound.MaxPerDay
-	}
 	if cfg.Outbound.ConnectTimeout == 0 {
 		cfg.Outbound.ConnectTimeout = defaults.Outbound.ConnectTimeout
 	}
@@ -480,6 +477,12 @@ func LoadConfig() (*Config, error) {
 	return loadConfigFrom(configFilePath())
 }
 
+// LoadConfigFrom 从指定路径加载配置（开发环境/多实例部署使用），
+// 语义与 LoadConfig 一致：文件缺失时自动创建并补齐默认值。
+func LoadConfigFrom(path string) (*Config, error) {
+	return loadConfigFrom(path)
+}
+
 // loadConfigFrom implements LoadConfig against an explicit file path so it
 // can be unit-tested with temporary directories.
 func loadConfigFrom(path string) (*Config, error) {
@@ -515,6 +518,10 @@ func loadConfigFrom(path string) (*Config, error) {
 	}
 	if !strings.Contains(string(data), "cookie_secure") {
 		cfg.Web.CookieSecure = defaults.Web.CookieSecure
+	}
+	// max_per_day = 0 是「关闭外部投递」的显式配置，必须与字段缺失区分。
+	if !strings.Contains(string(data), "max_per_day") {
+		cfg.Outbound.MaxPerDay = defaults.Outbound.MaxPerDay
 	}
 
 	// 会话密钥缺失或不安全时补发随机密钥（随下面的写回一并落盘）

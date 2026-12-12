@@ -5,7 +5,6 @@ import (
 	"fmt"
 	"log"
 	"net/http"
-	"net/url"
 	"os"
 	"path/filepath"
 	"regexp"
@@ -26,7 +25,7 @@ import (
 	"golang.org/x/crypto/bcrypt"
 )
 
-// AdminHandler handles admin-related routes (dashboard, domain/user management).
+// AdminHandler handles admin-related JSON APIs.
 type AdminHandler struct {
 	stores       *store.Stores
 	storage      *storage.AttachmentStorage
@@ -41,8 +40,7 @@ type AdminHandler struct {
 	tz *time.Location
 }
 
-// NewAdminHandler creates a new AdminHandler with the given stores, attachment
-// storage, TLS directory, Caddy data directory and outbound delivery manager.
+// NewAdminHandler creates a new AdminHandler.
 func NewAdminHandler(stores *store.Stores, attStorage *storage.AttachmentStorage, tlsDir string, caddyDataDir string, ob *outbound.Manager, protocolLogKeepDays int, hub *connhub.Hub, tz *time.Location) *AdminHandler {
 	return &AdminHandler{stores: stores, storage: attStorage, tlsDir: tlsDir, caddyDataDir: caddyDataDir, outbound: ob, protocolLogKeepDays: protocolLogKeepDays, hub: hub, tz: tz}
 }
@@ -55,30 +53,25 @@ func (h *AdminHandler) displayTZ() *time.Location {
 	return time.Local
 }
 
-// dayStartIn 返回展示时区的「今日零点」，并转换为服务器本地时区：
-// 库中 CreatedAt 按写入时服务器本地时区序列化（RFC3339 文本），
-// 边界需同偏移才能保证 SQLite 文本比较正确。
+// dayStartIn 返回展示时区的「今日零点」，并转换为服务器本地时区。
 func (h *AdminHandler) dayStartIn() time.Time {
 	now := time.Now().In(h.displayTZ())
 	return time.Date(now.Year(), now.Month(), now.Day(), 0, 0, 0, 0, h.displayTZ()).In(time.Local)
 }
 
-// manualBanDuration 管理员手动封禁时长（180 天，与自动封禁档位上限制一致）。
+// manualBanDuration 管理员手动封禁时长（180 天）。
 const manualBanDuration = 180 * 24 * time.Hour
 
-// minPasswordLength 新密码最小长度（NIST SP 800-63B：长度优先于复杂度）。
+// minPasswordLength 新密码最小长度。
 const minPasswordLength = 8
 
-// usernameRe 用户名字符集白名单：字母、数字、点、下划线、连字符，长度
-// 1-64。禁止 @ 与空白等字符——GetByEmail 按首个 @ 切分用户名与域名，
-// 含 @ 的用户名会生成 "a@b@example.com" 这类解析歧义地址。
+// usernameRe 用户名字符集白名单。
 var usernameRe = regexp.MustCompile(`^[a-zA-Z0-9._-]{1,64}$`)
 
-// domainLabelRe 域名标签：字母/数字开头结尾，中间允许连字符。
+// domainLabelRe 域名标签。
 var domainLabelRe = regexp.MustCompile(`^[a-zA-Z0-9]([a-zA-Z0-9-]*[a-zA-Z0-9])?$`)
 
-// validDomainName 校验域名格式：标签以点分隔、总长 ≤253（允许 localhost
-// 等单标签内部域名）。
+// validDomainName 校验域名格式。
 func validDomainName(name string) bool {
 	if name == "" || len(name) > 253 {
 		return false
@@ -91,79 +84,75 @@ func validDomainName(name string) bool {
 	return true
 }
 
-// renderUserFormError 渲染用户表单错误页（新建/编辑共用）。
-func (h *AdminHandler) renderUserFormError(c *gin.Context, isEdit bool, user *db.User, message string) {
-	domains, _, _ := h.stores.Domains.List(1, 1000)
-	currentUser, _ := c.Get("currentUser")
-	c.HTML(http.StatusBadRequest, "admin_user_form", withLang(c, gin.H{
-		"currentUser":  currentUser,
-		"activeFolder": "users",
-		"error":        message,
-		"isEdit":       isEdit,
-		"domains":      domains,
-		"user":         user,
-	}))
-}
-
-// DisconnectConnection 强制断开指定连接并封禁其 IP（管理后台「断开并封禁」）。
-// 封禁后该 IP 的所有在线连接一并断开。
+// DisconnectConnection 强制断开指定连接并封禁其 IP。
 func (h *AdminHandler) DisconnectConnection(c *gin.Context) {
-	id, err := strconv.ParseUint(c.Param("id"), 10, 64)
-	if err != nil {
-		c.String(http.StatusBadRequest, i18n.T(langOf(c), "无效的连接ID"))
+	id, valid := parseIDParam(c)
+	if !valid {
 		return
 	}
 
-	conn, ok := h.hub.Get(id)
-	if !ok {
-		c.String(http.StatusNotFound, i18n.T(langOf(c), "连接不存在或已断开"))
+	conn, found := h.hub.Get(uint64(id))
+	if !found {
+		failKey(c, http.StatusNotFound, "connection_not_found", "连接不存在或已断开")
 		return
 	}
 
-	// 加入黑名单：180 天封禁（管理员可随时解封）。
-	// BanIP 为 upsert 语义：清理该 IP 既有观察/重复记录后仅保留一条，
-	// 避免与阶段性封禁的计数/档位记录错位。
 	if err := h.stores.Bans.BanIP(conn.IP, "管理员手动封禁（连接断开）", manualBanDuration); err != nil {
-		c.String(http.StatusInternalServerError, i18n.TF(langOf(c), "封禁失败: %v", err))
+		failKey(c, http.StatusInternalServerError, "ban_failed", "封禁失败: %v", err)
 		return
 	}
 
-	// 断开该 IP 的全部连接（含本连接与其他协议连接）
 	n := h.hub.DisconnectByIP(conn.IP)
 	log.Printf("admin: 已封禁并断开 IP %s 的 %d 个连接", conn.IP, n)
-	c.Redirect(http.StatusFound, "/admin/connections")
+	noContent(c)
 }
 
-// ListConnections 渲染当前协议连接页面（SMTP/IMAP/POP3 实时连接）。
+type connectionDTO struct {
+	ID         uint64    `json:"id"`
+	Protocol   string    `json:"protocol"`
+	IP         string    `json:"ip"`
+	Port       int       `json:"port"`
+	User       string    `json:"user"`
+	TLS        bool      `json:"tls"`
+	Connected  time.Time `json:"connected"`
+	LastActive time.Time `json:"last_active"`
+}
+
+// ListConnections 返回当前活动连接。
 func (h *AdminHandler) ListConnections(c *gin.Context) {
 	conns := h.hub.List()
 	counts := h.hub.Counts()
 
-	total := len(conns)
-	smtpCount := counts["smtp"]
-	imapCount := counts["imap"]
-	pop3Count := counts["pop3"]
+	items := make([]connectionDTO, 0, len(conns))
+	for _, conn := range conns {
+		items = append(items, connectionDTO{
+			ID:         conn.ID,
+			Protocol:   conn.Protocol,
+			IP:         conn.IP,
+			Port:       conn.Port,
+			User:       conn.User,
+			TLS:        conn.TLS,
+			Connected:  conn.Connected,
+			LastActive: conn.LastActive,
+		})
+	}
 
-	currentUser, _ := c.Get("currentUser")
-
-	c.HTML(200, "admin_connections", withLang(c, gin.H{
-		"currentUser":  currentUser,
-		"conns":        conns,
-		"total":        total,
-		"smtpCount":    smtpCount,
-		"imapCount":    imapCount,
-		"pop3Count":    pop3Count,
-		"now":          time.Now(),
-		"activeFolder": "connections",
-	}))
+	ok(c, gin.H{
+		"items": items,
+		"counts": gin.H{
+			"total": len(conns),
+			"smtp":  counts["smtp"],
+			"imap":  counts["imap"],
+			"pop3":  counts["pop3"],
+		},
+	})
 }
 
-// Dashboard renders the admin dashboard with summary statistics.
+// Dashboard returns summary statistics.
 func (h *AdminHandler) Dashboard(c *gin.Context) {
 	_, domainCount, _ := h.stores.Domains.List(1, 1)
 	_, userCount, _ := h.stores.Users.ListAll(1, 1)
 
-	// Mail statistics
 	totalMails, _ := h.stores.Mails.CountAll()
 	inboxCount, _ := h.stores.Mails.CountByFolder("INBOX")
 	sentCount, _ := h.stores.Mails.CountByFolder("Sent")
@@ -174,7 +163,6 @@ func (h *AdminHandler) Dashboard(c *gin.Context) {
 	inboxSize, _ := h.stores.Mails.TotalSizeByFolder("INBOX")
 	sentSize, _ := h.stores.Mails.TotalSizeByFolder("Sent")
 
-	// Today and weekly statistics（「今日」按 Web 展示时区切日）
 	todayStart := h.dayStartIn()
 	weekStart := time.Now().AddDate(0, 0, -7)
 
@@ -183,7 +171,6 @@ func (h *AdminHandler) Dashboard(c *gin.Context) {
 	weekReceived, _ := h.stores.Mails.CountByFolderSince("INBOX", weekStart)
 	weekSent, _ := h.stores.Mails.CountByFolderSince("Sent", weekStart)
 
-	// Ban count: number of currently banned IPs
 	bans, _, _ := h.stores.Bans.List(1, 1000)
 	var banCount int64
 	for _, b := range bans {
@@ -192,125 +179,90 @@ func (h *AdminHandler) Dashboard(c *gin.Context) {
 		}
 	}
 
-	currentUser, _ := c.Get("currentUser")
-
-	c.HTML(200, "admin_dashboard", withLang(c, gin.H{
-		"currentUser":   currentUser,
-		"domainCount":   domainCount,
-		"userCount":     userCount,
-		"totalMails":    totalMails,
-		"inboxCount":    inboxCount,
-		"sentCount":     sentCount,
-		"draftsCount":   draftsCount,
-		"trashCount":    trashCount,
-		"totalSize":     totalSize,
-		"inboxSize":     inboxSize,
-		"sentSize":      sentSize,
-		"todayReceived": todayReceived,
-		"todaySent":     todaySent,
-		"weekReceived":  weekReceived,
-		"weekSent":      weekSent,
-		"banCount":      banCount,
-		"activeFolder":  "admin",
-	}))
+	ok(c, gin.H{
+		"domain_count":   domainCount,
+		"user_count":     userCount,
+		"total_mails":    totalMails,
+		"inbox_count":    inboxCount,
+		"sent_count":     sentCount,
+		"drafts_count":   draftsCount,
+		"trash_count":    trashCount,
+		"total_size":     totalSize,
+		"inbox_size":     inboxSize,
+		"sent_size":      sentSize,
+		"today_received": todayReceived,
+		"today_sent":     todaySent,
+		"week_received":  weekReceived,
+		"week_sent":      weekSent,
+		"ban_count":      banCount,
+	})
 }
 
-// ListDomains renders the domain list page.
+// ListDomains 返回域名列表。
 func (h *AdminHandler) ListDomains(c *gin.Context) {
-	page := getPageParam(c, "page", 1)
-	domains, total, err := h.stores.Domains.List(page, 20)
+	page, size := parsePage(c, 20)
+	domains, total, err := h.stores.Domains.List(page, size)
 	if err != nil {
-		c.String(http.StatusInternalServerError, i18n.TF(langOf(c), "加载域名列表失败: %v", err))
+		failKey(c, http.StatusInternalServerError, "load_domains_failed", "加载域名列表失败: %v", err)
 		return
 	}
-
-	currentUser, _ := c.Get("currentUser")
-
-	totalPages := int(total) / 20
-	if int(total)%20 > 0 {
-		totalPages++
+	items := make([]domainDTO, 0, len(domains))
+	for i := range domains {
+		items = append(items, toDomainDTO(&domains[i], false))
 	}
-	if totalPages < 1 {
-		totalPages = 0
-	}
-
-	c.HTML(200, "admin_domains", withLang(c, gin.H{
-		"currentUser":  currentUser,
-		"domains":      domains,
-		"total":        total,
-		"page":         page,
-		"pageSize":     20,
-		"totalPages":   totalPages,
-		"activeFolder": "domains",
-	}))
+	ok(c, paginated(items, total, page, size))
 }
 
-// NewDomain renders the new domain form page.
-func (h *AdminHandler) NewDomain(c *gin.Context) {
-	currentUser, _ := c.Get("currentUser")
-
-	c.HTML(200, "admin_domain_form", withLang(c, gin.H{
-		"currentUser":  currentUser,
-		"activeFolder": "domains",
-		"error":        "",
-		"isEdit":       false,
-		"domain":       &db.Domain{},
-	}))
+// DomainOptions 返回全部域名（用户表单下拉用）。
+func (h *AdminHandler) DomainOptions(c *gin.Context) {
+	domains, _, err := h.stores.Domains.List(1, 1000)
+	if err != nil {
+		failKey(c, http.StatusInternalServerError, "load_domains_failed", "加载域名列表失败: %v", err)
+		return
+	}
+	items := make([]domainDTO, 0, len(domains))
+	for i := range domains {
+		items = append(items, toDomainDTO(&domains[i], false))
+	}
+	ok(c, gin.H{"items": items})
 }
 
-// CreateDomain processes the new domain form submission.
+type domainPayload struct {
+	Name           string `json:"name"`
+	SmtpPort       int    `json:"smtp_port"`
+	ImapPort       int    `json:"imap_port"`
+	Pop3Port       int    `json:"pop3_port"`
+	TLSEnabled     bool   `json:"tls_enabled"`
+	TLSPrivateKey  string `json:"tls_private_key"`
+	TLSPublicCert  string `json:"tls_public_cert"`
+	RegenerateDKIM bool   `json:"regenerate_dkim"`
+}
+
+// CreateDomain 创建一个域名并自动生成 DKIM 密钥。
 func (h *AdminHandler) CreateDomain(c *gin.Context) {
-	name := c.PostForm("name")
-	smtpPort := formIntOrDefault(c, "smtp_port", 25)
-	imapPort := formIntOrDefault(c, "imap_port", 143)
-	pop3Port := formIntOrDefault(c, "pop3_port", 110)
-	tlsEnabled := c.PostForm("tls_enabled") == "on"
-
-	if name == "" {
-		currentUser, _ := c.Get("currentUser")
-		c.HTML(http.StatusBadRequest, "admin_domain_form", withLang(c, gin.H{
-			"currentUser":  currentUser,
-			"activeFolder": "domains",
-			"error":        i18n.T(langOf(c), "请输入域名"),
-			"isEdit":       false,
-			"domain": &db.Domain{
-				Name:       name,
-				SmtpPort:   smtpPort,
-				ImapPort:   imapPort,
-				Pop3Port:   pop3Port,
-				TlsEnabled: tlsEnabled,
-			},
-		}))
+	var req domainPayload
+	if err := c.ShouldBindJSON(&req); err != nil {
+		failKey(c, http.StatusBadRequest, "invalid_request", "请求参数无效")
 		return
 	}
-
+	name := strings.TrimSpace(req.Name)
+	if name == "" {
+		failKey(c, http.StatusBadRequest, "domain_required", "请输入域名")
+		return
+	}
 	if !validDomainName(name) {
-		currentUser, _ := c.Get("currentUser")
-		c.HTML(http.StatusBadRequest, "admin_domain_form", withLang(c, gin.H{
-			"currentUser":  currentUser,
-			"activeFolder": "domains",
-			"error":        i18n.T(langOf(c), "域名格式无效"),
-			"isEdit":       false,
-			"domain": &db.Domain{
-				Name:       name,
-				SmtpPort:   smtpPort,
-				ImapPort:   imapPort,
-				Pop3Port:   pop3Port,
-				TlsEnabled: tlsEnabled,
-			},
-		}))
+		failKey(c, http.StatusBadRequest, "invalid_domain", "域名格式无效")
 		return
 	}
 
 	domain := &db.Domain{
 		Name:       name,
-		SmtpPort:   smtpPort,
-		ImapPort:   imapPort,
-		Pop3Port:   pop3Port,
-		TlsEnabled: tlsEnabled,
+		SmtpPort:   defaultPort(req.SmtpPort, 25),
+		ImapPort:   defaultPort(req.ImapPort, 143),
+		Pop3Port:   defaultPort(req.Pop3Port, 110),
+		TlsEnabled: req.TLSEnabled,
 	}
 
-	// 自动生成 DKIM 密钥对
 	privKey, pubKey, err := dkim.GenerateKeyPair()
 	if err != nil {
 		log.Printf("DKIM密钥生成失败: %v", err)
@@ -321,86 +273,62 @@ func (h *AdminHandler) CreateDomain(c *gin.Context) {
 	}
 
 	if err := h.stores.Domains.Create(domain); err != nil {
-		currentUser, _ := c.Get("currentUser")
-		c.HTML(http.StatusBadRequest, "admin_domain_form", withLang(c, gin.H{
-			"currentUser":  currentUser,
-			"activeFolder": "domains",
-			"error":        i18n.TF(langOf(c), "创建域名失败: %v", err),
-			"isEdit":       false,
-			"domain":       domain,
-		}))
+		failKey(c, http.StatusBadRequest, "create_domain_failed", "创建域名失败: %v", err)
 		return
 	}
-
-	c.Redirect(http.StatusFound, "/admin/domains")
+	created(c, toDomainDTO(domain, true))
 }
 
-// EditDomain 渲染编辑域名表单
-func (h *AdminHandler) EditDomain(c *gin.Context) {
-	id, err := strconv.ParseUint(c.Param("id"), 10, 64)
-	if err != nil {
-		c.String(http.StatusBadRequest, i18n.T(langOf(c), "无效的域名ID"))
-		return
+func defaultPort(value, fallback int) int {
+	if value > 0 {
+		return value
 	}
-
-	domain, err := h.stores.Domains.GetByID(uint(id))
-	if err != nil {
-		c.String(http.StatusNotFound, i18n.T(langOf(c), "域名不存在"))
-		return
-	}
-
-	currentUser, _ := c.Get("currentUser")
-
-	caddyMsg, caddyMsgType := "", ""
-	if c.Query("caddy_err") != "" {
-		caddyMsg = c.Query("caddy_err")
-		caddyMsgType = "error"
-	} else if c.Query("caddy_ok") == "1" {
-		caddyMsg = i18n.T(langOf(c), "✅ 已从 Caddy 获取证书并保存到域名 TLS 目录，同时已启用该域名的 TLS；证书已热加载，无需重启服务。")
-		caddyMsgType = "success"
-	}
-
-	c.HTML(200, "admin_domain_form", withLang(c, gin.H{
-		"currentUser":       currentUser,
-		"activeFolder":      "domains",
-		"error":             "",
-		"isEdit":            true,
-		"domain":            domain,
-		"tlsPublicCert":     readTLSCert(domain.TlsCertPath),
-		"tlsCertConfigured": domain.TlsCertPath != "" && domain.TlsKeyPath != "",
-		"caddyMsg":          caddyMsg,
-		"caddyMsgType":      caddyMsgType,
-	}))
+	return fallback
 }
 
-// UpdateDomain 处理编辑域名表单提交
+// GetDomain 返回域名详情（含证书回显）。
+func (h *AdminHandler) GetDomain(c *gin.Context) {
+	id, valid := parseIDParam(c)
+	if !valid {
+		return
+	}
+	domain, err := h.stores.Domains.GetByID(id)
+	if err != nil {
+		failKey(c, http.StatusNotFound, "domain_not_found", "域名不存在")
+		return
+	}
+	ok(c, toDomainDTO(domain, true))
+}
+
+// UpdateDomain 更新域名端口、TLS 与 DKIM。
 func (h *AdminHandler) UpdateDomain(c *gin.Context) {
-	id, err := strconv.ParseUint(c.Param("id"), 10, 64)
+	id, valid := parseIDParam(c)
+	if !valid {
+		return
+	}
+	domain, err := h.stores.Domains.GetByID(id)
 	if err != nil {
-		c.String(http.StatusBadRequest, i18n.T(langOf(c), "无效的域名ID"))
+		failKey(c, http.StatusNotFound, "domain_not_found", "域名不存在")
 		return
 	}
 
-	domain, err := h.stores.Domains.GetByID(uint(id))
-	if err != nil {
-		c.String(http.StatusNotFound, i18n.T(langOf(c), "域名不存在"))
+	var req domainPayload
+	if err := c.ShouldBindJSON(&req); err != nil {
+		failKey(c, http.StatusBadRequest, "invalid_request", "请求参数无效")
 		return
 	}
 
-	domain.SmtpPort = formIntOrDefault(c, "smtp_port", domain.SmtpPort)
-	domain.ImapPort = formIntOrDefault(c, "imap_port", domain.ImapPort)
-	domain.Pop3Port = formIntOrDefault(c, "pop3_port", domain.Pop3Port)
-	domain.TlsEnabled = c.PostForm("tls_enabled") == "on"
+	domain.SmtpPort = defaultPort(req.SmtpPort, domain.SmtpPort)
+	domain.ImapPort = defaultPort(req.ImapPort, domain.ImapPort)
+	domain.Pop3Port = defaultPort(req.Pop3Port, domain.Pop3Port)
+	domain.TlsEnabled = req.TLSEnabled
 
-	tlsPrivateKey := strings.TrimSpace(c.PostForm("tls_private_key"))
-	tlsPublicCert := strings.TrimSpace(c.PostForm("tls_public_cert"))
-	if err := h.handleDomainTLSUpdate(langOf(c), domain, tlsPublicCert, tlsPrivateKey); err != nil {
-		h.renderDomainFormError(c, domain, err.Error(), tlsPublicCert)
+	if err := h.handleDomainTLSUpdate(langOf(c), domain, req.TLSPublicCert, req.TLSPrivateKey); err != nil {
+		fail(c, http.StatusBadRequest, "tls_update_failed", err.Error())
 		return
 	}
 
-	// 重新生成DKIM
-	if c.PostForm("regenerate_dkim") == "on" {
+	if req.RegenerateDKIM {
 		privKey, pubKey, err := dkim.GenerateKeyPair()
 		if err == nil {
 			domain.DkimPrivateKey = privKey
@@ -410,58 +338,57 @@ func (h *AdminHandler) UpdateDomain(c *gin.Context) {
 	}
 
 	if err := h.stores.Domains.Update(domain); err != nil {
-		h.renderDomainFormError(c, domain, i18n.TF(langOf(c), "更新域名失败: %v", err), tlsPublicCert)
+		failKey(c, http.StatusBadRequest, "update_domain_failed", "更新域名失败: %v", err)
 		return
 	}
-
-	c.Redirect(http.StatusFound, "/admin/domains")
+	ok(c, toDomainDTO(domain, true))
 }
 
-// FetchCaddyCert 尝试从本机 Caddy 的证书存储中获取该域名的证书与私钥，
-// 保存到 MailGo 的域名 TLS 目录并更新数据库记录。结果通过查询参数回显到
-// 编辑页面（caddy_ok=1 成功 / caddy_err=<消息> 失败）。
+// DeleteDomain removes a domain by ID.
+func (h *AdminHandler) DeleteDomain(c *gin.Context) {
+	id, valid := parseIDParam(c)
+	if !valid {
+		return
+	}
+	if err := h.stores.Domains.Delete(id); err != nil {
+		failKey(c, http.StatusInternalServerError, "delete_domain_failed", "删除域名失败: %v", err)
+		return
+	}
+	noContent(c)
+}
+
+// FetchCaddyCert 从本机 Caddy 证书存储导入该域名的证书与私钥。
 func (h *AdminHandler) FetchCaddyCert(c *gin.Context) {
-	id, err := strconv.ParseUint(c.Param("id"), 10, 64)
-	if err != nil {
-		c.String(http.StatusBadRequest, i18n.T(langOf(c), "无效的域名ID"))
+	id, valid := parseIDParam(c)
+	if !valid {
 		return
 	}
-
-	domain, err := h.stores.Domains.GetByID(uint(id))
+	domain, err := h.stores.Domains.GetByID(id)
 	if err != nil {
-		c.String(http.StatusNotFound, i18n.T(langOf(c), "域名不存在"))
+		failKey(c, http.StatusNotFound, "domain_not_found", "域名不存在")
 		return
-	}
-
-	lang := langOf(c)
-	editURL := fmt.Sprintf("/admin/domains/%d/edit", domain.ID)
-	fail := func(key string, args ...interface{}) {
-		msg := i18n.TF(lang, key, args...)
-		log.Printf("从 Caddy 获取证书失败 domain=%s: %s", domain.Name, msg)
-		c.Redirect(http.StatusFound, editURL+"?caddy_err="+url.QueryEscape(msg))
 	}
 
 	cert, err := caddycert.Fetch(domain.Name, h.caddyCertRoots())
 	if err != nil {
-		fail("从 Caddy 获取证书失败: %v", err)
+		failKey(c, http.StatusBadRequest, "caddy_fetch_failed", "从 Caddy 获取证书失败: %v", err)
 		return
 	}
 
-	// 保存到域名 TLS 目录（与手动上传证书的位置一致）
 	domainTLSDir := filepath.Join(h.tlsDir, strconv.FormatUint(uint64(domain.ID), 10))
 	if err := os.MkdirAll(domainTLSDir, 0700); err != nil {
-		fail("创建 TLS 证书目录失败: %v", err)
+		failKey(c, http.StatusInternalServerError, "create_tls_dir_failed", "创建 TLS 证书目录失败: %v", err)
 		return
 	}
 
 	certPath := filepath.Join(domainTLSDir, "cert.pem")
 	keyPath := filepath.Join(domainTLSDir, "key.pem")
 	if err := os.WriteFile(certPath, cert.CertPEM, 0644); err != nil {
-		fail("保存 TLS 公钥证书失败: %v", err)
+		failKey(c, http.StatusInternalServerError, "save_cert_failed", "保存 TLS 公钥证书失败: %v", err)
 		return
 	}
 	if err := os.WriteFile(keyPath, cert.KeyPEM, 0600); err != nil {
-		fail("保存 TLS 私钥失败: %v", err)
+		failKey(c, http.StatusInternalServerError, "save_key_failed", "保存 TLS 私钥失败: %v", err)
 		return
 	}
 
@@ -469,21 +396,15 @@ func (h *AdminHandler) FetchCaddyCert(c *gin.Context) {
 	domain.TlsKeyPath = keyPath
 	domain.TlsEnabled = true
 	if err := h.stores.Domains.Update(domain); err != nil {
-		fail("更新域名记录失败: %v", err)
+		failKey(c, http.StatusInternalServerError, "update_domain_failed", "更新域名记录失败: %v", err)
 		return
 	}
 
 	log.Printf("已从 Caddy 导入域名 %s 的证书 (%s)，热加载生效", domain.Name, cert.Source)
-	c.Redirect(http.StatusFound, editURL+"?caddy_ok=1")
+	ok(c, gin.H{"message": i18n.T(langOf(c), "✅ 已从 Caddy 获取证书并保存到域名 TLS 目录，同时已启用该域名的 TLS；证书已热加载，无需重启服务。")})
 }
 
-// caddyCertRoots 返回按优先级排列的证书来源目录：
-//  1. MailGo 的同步镜像目录 <storage>/tls/caddy —— 由 install.sh 安装的
-//     systemd path 同步任务以 root 权限从 Caddy 证书存储镜像而来，
-//     mail_go 始终可读，证书续期后自动更新；
-//  2. 配置文件 caddy.data_dir 指定的目录（可选）；
-//
-// 其余默认位置由 caddycert.Fetch 自行探测。
+// caddyCertRoots 返回按优先级排列的证书来源目录。
 func (h *AdminHandler) caddyCertRoots() []string {
 	return []string{
 		filepath.Join(filepath.Dir(h.tlsDir), "caddy"),
@@ -491,21 +412,7 @@ func (h *AdminHandler) caddyCertRoots() []string {
 	}
 }
 
-func readTLSCert(path string) string {
-	if path == "" {
-		return ""
-	}
-
-	data, err := os.ReadFile(path)
-	if err != nil {
-		return ""
-	}
-	return string(data)
-}
-
-// normalizePEM 统一 PEM 文本的换行为 LF：浏览器提交 textarea 时会把
-// 换行规范为 CRLF，而证书文件里通常是 LF，直接比较会误判“证书已修改”
-// （表现为：私钥留空保留现有私钥时仍报“必须同时填写”）。
+// normalizePEM 统一 PEM 文本的换行为 LF。
 func normalizePEM(s string) string {
 	s = strings.ReplaceAll(s, "\r\n", "\n")
 	s = strings.ReplaceAll(s, "\r", "\n")
@@ -513,7 +420,6 @@ func normalizePEM(s string) string {
 }
 
 func (h *AdminHandler) handleDomainTLSUpdate(lang string, domain *db.Domain, publicCert, privateKey string) error {
-	// 归一化换行，保证与磁盘文件一致，避免表单往返时被误判为已修改
 	publicCert = normalizePEM(strings.TrimSpace(publicCert))
 	privateKey = normalizePEM(strings.TrimSpace(privateKey))
 
@@ -558,394 +464,260 @@ func (h *AdminHandler) handleDomainTLSUpdate(lang string, domain *db.Domain, pub
 	return nil
 }
 
-func (h *AdminHandler) renderDomainFormError(c *gin.Context, domain *db.Domain, message, tlsPublicCert string) {
-	currentUser, _ := c.Get("currentUser")
-	if tlsPublicCert == "" {
-		tlsPublicCert = readTLSCert(domain.TlsCertPath)
-	}
-
-	c.HTML(http.StatusBadRequest, "admin_domain_form", withLang(c, gin.H{
-		"currentUser":       currentUser,
-		"activeFolder":      "domains",
-		"error":             message,
-		"isEdit":            true,
-		"domain":            domain,
-		"tlsPublicCert":     tlsPublicCert,
-		"tlsCertConfigured": domain.TlsCertPath != "" && domain.TlsKeyPath != "",
-	}))
-}
-
-// DeleteDomain removes a domain by ID.
-func (h *AdminHandler) DeleteDomain(c *gin.Context) {
-	id, err := strconv.ParseUint(c.Param("id"), 10, 64)
-	if err != nil {
-		c.String(http.StatusBadRequest, i18n.T(langOf(c), "无效的域名ID"))
-		return
-	}
-
-	if err := h.stores.Domains.Delete(uint(id)); err != nil {
-		c.String(http.StatusInternalServerError, i18n.TF(langOf(c), "删除域名失败: %v", err))
-		return
-	}
-
-	c.Redirect(http.StatusFound, "/admin/domains")
-}
-
-// DNSHint renders the DNS configuration hints for a specific domain.
+// DNSHint returns DNS records for a domain.
 func (h *AdminHandler) DNSHint(c *gin.Context) {
-	id, err := strconv.ParseUint(c.Param("id"), 10, 64)
+	id, valid := parseIDParam(c)
+	if !valid {
+		return
+	}
+	domain, err := h.stores.Domains.GetByID(id)
 	if err != nil {
-		c.String(http.StatusBadRequest, i18n.T(langOf(c), "无效的域名ID"))
+		failKey(c, http.StatusNotFound, "domain_not_found", "域名不存在")
 		return
 	}
 
-	domain, err := h.stores.Domains.GetByID(uint(id))
-	if err != nil {
-		c.String(http.StatusNotFound, i18n.T(langOf(c), "域名不存在"))
-		return
+	dkimRecord := ""
+	if domain.DkimPublicKey != "" {
+		dkimRecord = dkim.GetDKIMDNSRecord(domain.DkimPublicKey)
 	}
 
-	currentUser, _ := c.Get("currentUser")
-
-	c.HTML(200, "admin_dns_hint", withLang(c, gin.H{
-		"currentUser":  currentUser,
-		"activeFolder": "domains",
-		"domain":       domain,
-		"dkimRecord":   dkim.GetDKIMDNSRecord(domain.DkimPublicKey),
-	}))
+	ok(c, gin.H{
+		"domain": toDomainDTO(domain, false),
+		"mx":     fmt.Sprintf("@ IN MX 10 mail.%s.", domain.Name),
+		"spf":    `@ IN TXT "v=spf1 mx -all"`,
+		"dkim":   dkimRecord,
+		"dmarc":  fmt.Sprintf(`_dmarc.%s. IN TXT "v=DMARC1; p=none; rua=mailto:postmaster@%s"`, domain.Name, domain.Name),
+	})
 }
 
-// ListUsers renders the user list page.
+// ListUsers 返回用户列表。
 func (h *AdminHandler) ListUsers(c *gin.Context) {
-	page := getPageParam(c, "page", 1)
-
-	users, total, err := h.stores.Users.ListAll(page, 20)
+	page, size := parsePage(c, 20)
+	users, total, err := h.stores.Users.ListAll(page, size)
 	if err != nil {
-		c.String(http.StatusInternalServerError, i18n.TF(langOf(c), "加载用户列表失败: %v", err))
+		failKey(c, http.StatusInternalServerError, "load_users_failed", "加载用户列表失败: %v", err)
 		return
 	}
-
-	// Get all domains for display
-	domains, _, _ := h.stores.Domains.List(1, 1000)
-
-	currentUser, _ := c.Get("currentUser")
-
-	totalPages := int(total) / 20
-	if int(total)%20 > 0 {
-		totalPages++
+	items := make([]userDTO, 0, len(users))
+	for i := range users {
+		items = append(items, toUserDTO(&users[i]))
 	}
-	if totalPages < 1 {
-		totalPages = 0
-	}
-
-	c.HTML(200, "admin_users", withLang(c, gin.H{
-		"currentUser":  currentUser,
-		"users":        users,
-		"domains":      domains,
-		"total":        total,
-		"page":         page,
-		"pageSize":     20,
-		"totalPages":   totalPages,
-		"activeFolder": "users",
-	}))
+	ok(c, paginated(items, total, page, size))
 }
 
-// NewUser renders the new user form page.
-func (h *AdminHandler) NewUser(c *gin.Context) {
-	domains, _, _ := h.stores.Domains.List(1, 1000)
-
-	currentUser, _ := c.Get("currentUser")
-
-	c.HTML(200, "admin_user_form", withLang(c, gin.H{
-		"currentUser":  currentUser,
-		"activeFolder": "users",
-		"error":        "",
-		"isEdit":       false,
-		"domains":      domains,
-		"user":         &db.User{},
-	}))
+// GetUser returns a single user.
+func (h *AdminHandler) GetUser(c *gin.Context) {
+	id, valid := parseIDParam(c)
+	if !valid {
+		return
+	}
+	user, err := h.stores.Users.GetByID(id)
+	if err != nil {
+		failKey(c, http.StatusNotFound, "user_not_found", "用户不存在")
+		return
+	}
+	ok(c, toUserDTO(user))
 }
 
-// CreateUser processes the new user form submission.
+type userPayload struct {
+	Username string `json:"username"`
+	Password string `json:"password"`
+	DomainID uint   `json:"domain_id"`
+	QuotaGB  int    `json:"quota_gb"`
+	IsActive bool   `json:"is_active"`
+	IsAdmin  bool   `json:"is_admin"`
+	Language string `json:"language"`
+}
+
+// CreateUser creates a mailbox user.
 func (h *AdminHandler) CreateUser(c *gin.Context) {
-	username := c.PostForm("username")
-	password := c.PostForm("password")
-	domainID := formUintOrDefault(c, "domain_id", 0)
-	quotaGB := formIntOrDefault(c, "quota_gb", 5)
-	isAdmin := c.PostForm("is_admin") == "on"
-
-	if username == "" || password == "" || domainID == 0 {
-		domains, _, _ := h.stores.Domains.List(1, 1000)
-		currentUser, _ := c.Get("currentUser")
-		c.HTML(http.StatusBadRequest, "admin_user_form", withLang(c, gin.H{
-			"currentUser":  currentUser,
-			"activeFolder": "users",
-			"error":        i18n.T(langOf(c), "请填写所有必填字段"),
-			"isEdit":       false,
-			"domains":      domains,
-			"user": &db.User{
-				Username: username,
-				DomainID: domainID,
-				IsAdmin:  isAdmin,
-			},
-		}))
+	var req userPayload
+	if err := c.ShouldBindJSON(&req); err != nil {
+		failKey(c, http.StatusBadRequest, "invalid_request", "请求参数无效")
+		return
+	}
+	if req.Username == "" || req.Password == "" || req.DomainID == 0 {
+		failKey(c, http.StatusBadRequest, "required_fields", "请填写所有必填字段")
+		return
+	}
+	if !usernameRe.MatchString(req.Username) {
+		failKey(c, http.StatusBadRequest, "invalid_username", "用户名格式无效（仅限字母、数字与 . _ -）")
+		return
+	}
+	if len(req.Password) < minPasswordLength {
+		failKey(c, http.StatusBadRequest, "password_too_short", "密码长度至少为 8 个字符")
 		return
 	}
 
-	if !usernameRe.MatchString(username) {
-		h.renderUserFormError(c, false, &db.User{Username: username, DomainID: domainID, IsAdmin: isAdmin}, i18n.T(langOf(c), "用户名格式无效（仅限字母、数字与 . _ -）"))
-		return
-	}
-	if len(password) < minPasswordLength {
-		h.renderUserFormError(c, false, &db.User{Username: username, DomainID: domainID, IsAdmin: isAdmin}, i18n.T(langOf(c), "密码长度至少为 8 个字符"))
-		return
-	}
-
-	// Hash password
-	hashedPassword, err := bcrypt.GenerateFromPassword([]byte(password), bcrypt.DefaultCost)
+	hashedPassword, err := bcrypt.GenerateFromPassword([]byte(req.Password), bcrypt.DefaultCost)
 	if err != nil {
-		domains, _, _ := h.stores.Domains.List(1, 1000)
-		currentUser, _ := c.Get("currentUser")
-		c.HTML(http.StatusInternalServerError, "admin_user_form", withLang(c, gin.H{
-			"currentUser":  currentUser,
-			"activeFolder": "users",
-			"error":        i18n.T(langOf(c), "密码加密失败"),
-			"isEdit":       false,
-			"domains":      domains,
-			"user": &db.User{
-				Username: username,
-				DomainID: domainID,
-				IsAdmin:  isAdmin,
-			},
-		}))
+		failKey(c, http.StatusInternalServerError, "password_hash_failed", "密码加密失败")
 		return
 	}
 
-	quotaBytes := int64(quotaGB) * 1024 * 1024 * 1024
+	quotaGB := req.QuotaGB
+	if quotaGB <= 0 {
+		quotaGB = 5
+	}
 
 	user := &db.User{
-		Username:     username,
+		Username:     req.Username,
 		PasswordHash: string(hashedPassword),
-		DomainID:     domainID,
-		QuotaBytes:   quotaBytes,
+		DomainID:     req.DomainID,
+		QuotaBytes:   int64(quotaGB) * 1024 * 1024 * 1024,
 		UsedBytes:    0,
 		IsActive:     true,
-		IsAdmin:      isAdmin,
-		Language:     normLang(c.PostForm("language")),
+		IsAdmin:      req.IsAdmin,
+		Language:     normLang(req.Language),
 	}
 
 	if err := h.stores.Users.Create(user); err != nil {
-		domains, _, _ := h.stores.Domains.List(1, 1000)
-		currentUser, _ := c.Get("currentUser")
-		c.HTML(http.StatusBadRequest, "admin_user_form", withLang(c, gin.H{
-			"currentUser":  currentUser,
-			"activeFolder": "users",
-			"error":        i18n.TF(langOf(c), "创建用户失败: %v", err),
-			"isEdit":       false,
-			"domains":      domains,
-			"user":         user,
-		}))
+		failKey(c, http.StatusBadRequest, "create_user_failed", "创建用户失败: %v", err)
 		return
 	}
-
-	c.Redirect(http.StatusFound, "/admin/users")
+	created(c, toUserDTO(user))
 }
 
-// DeleteUser removes a user by ID.
-func (h *AdminHandler) DeleteUser(c *gin.Context) {
-	id, err := strconv.ParseUint(c.Param("id"), 10, 64)
-	if err != nil {
-		c.String(http.StatusBadRequest, i18n.T(langOf(c), "无效的用户ID"))
-		return
-	}
-
-	currentUser, _ := c.Get("currentUser")
-	if currentUser.(*db.User).ID == uint(id) {
-		c.String(http.StatusBadRequest, i18n.T(langOf(c), "不能删除自己的账户"))
-		return
-	}
-
-	if err := h.stores.Users.Delete(uint(id)); err != nil {
-		c.String(http.StatusInternalServerError, i18n.TF(langOf(c), "删除用户失败: %v", err))
-		return
-	}
-
-	c.Redirect(http.StatusFound, "/admin/users")
-}
-
-// EditUser renders the edit user form page.
-func (h *AdminHandler) EditUser(c *gin.Context) {
-	id, err := strconv.ParseUint(c.Param("id"), 10, 64)
-	if err != nil {
-		c.String(http.StatusBadRequest, i18n.T(langOf(c), "无效的用户ID"))
-		return
-	}
-
-	user, err := h.stores.Users.GetByID(uint(id))
-	if err != nil {
-		c.String(http.StatusNotFound, i18n.T(langOf(c), "用户不存在"))
-		return
-	}
-
-	domains, _, _ := h.stores.Domains.List(1, 1000)
-	currentUser, _ := c.Get("currentUser")
-
-	c.HTML(200, "admin_user_form", withLang(c, gin.H{
-		"currentUser":  currentUser,
-		"activeFolder": "users",
-		"error":        "",
-		"isEdit":       true,
-		"domains":      domains,
-		"user":         user,
-	}))
-}
-
-// UpdateUser processes the edit user form submission.
+// UpdateUser updates an existing mailbox user.
 func (h *AdminHandler) UpdateUser(c *gin.Context) {
-	id, err := strconv.ParseUint(c.Param("id"), 10, 64)
+	id, valid := parseIDParam(c)
+	if !valid {
+		return
+	}
+	user, err := h.stores.Users.GetByID(id)
 	if err != nil {
-		c.String(http.StatusBadRequest, i18n.T(langOf(c), "无效的用户ID"))
+		failKey(c, http.StatusNotFound, "user_not_found", "用户不存在")
 		return
 	}
 
-	user, err := h.stores.Users.GetByID(uint(id))
-	if err != nil {
-		c.String(http.StatusNotFound, i18n.T(langOf(c), "用户不存在"))
+	var req userPayload
+	if err := c.ShouldBindJSON(&req); err != nil {
+		failKey(c, http.StatusBadRequest, "invalid_request", "请求参数无效")
 		return
 	}
 
-	username := c.PostForm("username")
-	domainID := formUintOrDefault(c, "domain_id", user.DomainID)
-	quotaGB := formIntOrDefault(c, "quota_gb", int(user.QuotaBytes/(1024*1024*1024)))
-	isActive := c.PostForm("is_active") == "on"
-	isAdmin := c.PostForm("is_admin") == "on"
-	password := c.PostForm("password")
-
-	if username != "" {
-		if !usernameRe.MatchString(username) {
-			h.renderUserFormError(c, true, user, i18n.T(langOf(c), "用户名格式无效（仅限字母、数字与 . _ -）"))
+	if req.Username != "" {
+		if !usernameRe.MatchString(req.Username) {
+			failKey(c, http.StatusBadRequest, "invalid_username", "用户名格式无效（仅限字母、数字与 . _ -）")
 			return
 		}
-		user.Username = username
+		user.Username = req.Username
 	}
-	user.DomainID = domainID
+	if req.DomainID > 0 {
+		user.DomainID = req.DomainID
+	}
+	quotaGB := req.QuotaGB
+	if quotaGB <= 0 {
+		quotaGB = int(user.QuotaBytes / (1024 * 1024 * 1024))
+	}
 	user.QuotaBytes = int64(quotaGB) * 1024 * 1024 * 1024
-	user.IsActive = isActive
-	user.IsAdmin = isAdmin
-	// 界面语言偏好（表单未提交时保持原值）
-	if lang := c.PostForm("language"); lang != "" {
-		user.Language = normLang(lang)
+	user.IsActive = req.IsActive
+	user.IsAdmin = req.IsAdmin
+	if req.Language != "" {
+		user.Language = normLang(req.Language)
 	}
 
-	// Update password only if a new one is provided
-	if password != "" {
-		if len(password) < minPasswordLength {
-			h.renderUserFormError(c, true, user, i18n.T(langOf(c), "密码长度至少为 8 个字符"))
+	if req.Password != "" {
+		if len(req.Password) < minPasswordLength {
+			failKey(c, http.StatusBadRequest, "password_too_short", "密码长度至少为 8 个字符")
 			return
 		}
-		hashedPassword, err := bcrypt.GenerateFromPassword([]byte(password), bcrypt.DefaultCost)
+		hashedPassword, err := bcrypt.GenerateFromPassword([]byte(req.Password), bcrypt.DefaultCost)
 		if err != nil {
-			domains, _, _ := h.stores.Domains.List(1, 1000)
-			currentUser, _ := c.Get("currentUser")
-			c.HTML(http.StatusInternalServerError, "admin_user_form", withLang(c, gin.H{
-				"currentUser":  currentUser,
-				"activeFolder": "users",
-				"error":        i18n.T(langOf(c), "密码加密失败"),
-				"isEdit":       true,
-				"domains":      domains,
-				"user":         user,
-			}))
+			failKey(c, http.StatusInternalServerError, "password_hash_failed", "密码加密失败")
 			return
 		}
 		user.PasswordHash = string(hashedPassword)
-		// 管理员重置的密码必须由用户本人修改后才能正常使用
 		user.MustChangePassword = true
 	}
 
 	if err := h.stores.Users.Update(user); err != nil {
-		domains, _, _ := h.stores.Domains.List(1, 1000)
-		currentUser, _ := c.Get("currentUser")
-		c.HTML(http.StatusBadRequest, "admin_user_form", withLang(c, gin.H{
-			"currentUser":  currentUser,
-			"activeFolder": "users",
-			"error":        i18n.TF(langOf(c), "更新用户失败: %v", err),
-			"isEdit":       true,
-			"domains":      domains,
-			"user":         user,
-		}))
+		failKey(c, http.StatusBadRequest, "update_user_failed", "更新用户失败: %v", err)
 		return
 	}
-
-	c.Redirect(http.StatusFound, "/admin/users")
-}
-
-// ListBans renders the IP ban list page.
-func (h *AdminHandler) ListBans(c *gin.Context) {
-	page := getPageParam(c, "page", 1)
-
-	bans, total, err := h.stores.Bans.List(page, 20)
+	// 重新读取以带回 Domain 关联
+	updated, err := h.stores.Users.GetByID(id)
 	if err != nil {
-		c.String(http.StatusInternalServerError, i18n.TF(langOf(c), "加载黑名单失败: %v", err))
+		ok(c, toUserDTO(user))
 		return
 	}
-
-	// 标记当前是否仍处于封禁中
-	now := time.Now()
-	rows := make([]banRow, 0, len(bans))
-	for _, b := range bans {
-		rows = append(rows, banRow{BanEntry: b, Active: b.ExpiresAt.After(now)})
-	}
-
-	currentUser, _ := c.Get("currentUser")
-
-	totalPages := int(total) / 20
-	if int(total)%20 > 0 {
-		totalPages++
-	}
-	if totalPages < 1 {
-		totalPages = 0
-	}
-
-	c.HTML(200, "admin_bans", withLang(c, gin.H{
-		"currentUser":  currentUser,
-		"rows":         rows,
-		"total":        total,
-		"page":         page,
-		"pageSize":     20,
-		"totalPages":   totalPages,
-		"activeFolder": "bans",
-	}))
+	ok(c, toUserDTO(updated))
 }
 
-// banRow 是黑名单列表行：附带了当前是否封禁中的标记。
-type banRow struct {
-	db.BanEntry
-	Active bool
+// DeleteUser removes a user by ID.
+func (h *AdminHandler) DeleteUser(c *gin.Context) {
+	id, valid := parseIDParam(c)
+	if !valid {
+		return
+	}
+	currentUser, _ := c.Get("currentUser")
+	if user, ok := currentUser.(*db.User); ok && user.ID == id {
+		failKey(c, http.StatusBadRequest, "cannot_delete_self", "不能删除自己的账户")
+		return
+	}
+	if err := h.stores.Users.Delete(id); err != nil {
+		failKey(c, http.StatusInternalServerError, "delete_user_failed", "删除用户失败: %v", err)
+		return
+	}
+	noContent(c)
+}
+
+type banItemDTO struct {
+	ID        uint      `json:"id"`
+	IPAddress string    `json:"ip_address"`
+	Reason    string    `json:"reason"`
+	FailCount int       `json:"fail_count"`
+	BanCount  int       `json:"ban_count"`
+	ExpiresAt time.Time `json:"expires_at"`
+	CreatedAt time.Time `json:"created_at"`
+	UpdatedAt time.Time `json:"updated_at"`
+	Active    bool      `json:"active"`
+}
+
+// ListBans 返回黑名单。
+func (h *AdminHandler) ListBans(c *gin.Context) {
+	page, size := parsePage(c, 20)
+	bans, total, err := h.stores.Bans.List(page, size)
+	if err != nil {
+		failKey(c, http.StatusInternalServerError, "load_bans_failed", "加载黑名单失败: %v", err)
+		return
+	}
+	now := time.Now()
+	items := make([]banItemDTO, 0, len(bans))
+	for _, ban := range bans {
+		items = append(items, banItemDTO{
+			ID:        ban.ID,
+			IPAddress: ban.IPAddress,
+			Reason:    ban.Reason,
+			FailCount: ban.FailCount,
+			BanCount:  ban.BanCount,
+			ExpiresAt: ban.ExpiresAt,
+			CreatedAt: ban.CreatedAt,
+			UpdatedAt: ban.UpdatedAt,
+			Active:    ban.ExpiresAt.After(now),
+		})
+	}
+	ok(c, paginated(items, total, page, size))
 }
 
 // UnbanIP removes a ban entry by ID.
 func (h *AdminHandler) UnbanIP(c *gin.Context) {
-	id, err := strconv.ParseUint(c.Param("id"), 10, 64)
-	if err != nil {
-		c.String(http.StatusBadRequest, i18n.T(langOf(c), "无效的记录ID"))
+	id, valid := parseIDParam(c)
+	if !valid {
 		return
 	}
-
-	if err := h.stores.Bans.Delete(uint(id)); err != nil {
-		c.String(http.StatusInternalServerError, i18n.TF(langOf(c), "解封失败: %v", err))
+	if err := h.stores.Bans.Delete(id); err != nil {
+		failKey(c, http.StatusInternalServerError, "unban_failed", "解封失败: %v", err)
 		return
 	}
-
-	c.Redirect(http.StatusFound, "/admin/bans")
+	noContent(c)
 }
 
-// ListProtocolLogs 渲染协议调用日志页（SMTP/IMAP/POP3 调用记录，支持筛选）。
+// ListProtocolLogs 返回协议调用日志（支持筛选）。
 func (h *AdminHandler) ListProtocolLogs(c *gin.Context) {
-	// 页面访问时顺带清理过期日志，避免日志表无限增长
 	h.stores.ProtocolLogs.CleanupBefore(time.Now().AddDate(0, 0, -h.protocolLogKeepDays))
 
-	page := getPageParam(c, "page", 1)
-	pageSize := 50
+	page, size := parsePage(c, 50)
 
 	var success *bool
 	switch c.Query("success") {
@@ -959,7 +731,6 @@ func (h *AdminHandler) ListProtocolLogs(c *gin.Context) {
 
 	from := h.parseDateQuery(c.Query("from"))
 	to := h.parseDateQuery(c.Query("to"))
-	// 日期选择到天，含当天
 	if !to.IsZero() {
 		to = to.AddDate(0, 0, 1)
 	}
@@ -973,67 +744,45 @@ func (h *AdminHandler) ListProtocolLogs(c *gin.Context) {
 		To:       to,
 	}
 
-	logs, total, err := h.stores.ProtocolLogs.List(page, pageSize, filter)
+	logs, total, err := h.stores.ProtocolLogs.List(page, size, filter)
 	if err != nil {
-		c.String(http.StatusInternalServerError, i18n.TF(langOf(c), "加载协议日志失败: %v", err))
+		failKey(c, http.StatusInternalServerError, "load_logs_failed", "加载协议日志失败: %v", err)
 		return
 	}
 
-	// 统计卡片：今日 + 全部成功/失败数（按协议），int64 → int 供模板 add 使用
 	dayStart := h.dayStartIn()
 	todayStats, _ := h.stores.ProtocolLogs.CountStats(dayStart)
 	allStats, _ := h.stores.ProtocolLogs.CountStats(time.Time{})
-	normStats := func(m map[string]map[string]int64) map[string]map[string]int {
-		out := make(map[string]map[string]int, len(m))
-		for proto, counts := range m {
-			out[proto] = map[string]int{"success": int(counts["success"]), "fail": int(counts["fail"])}
+
+	ok(c, gin.H{
+		"items":       logs,
+		"total":       total,
+		"page":        page,
+		"page_size":   size,
+		"keep_days":   h.protocolLogKeepDays,
+		"today_stats": normStats(todayStats),
+		"all_stats":   normStats(allStats),
+	})
+}
+
+func normStats(source map[string]map[string]int64) map[string]map[string]int {
+	out := make(map[string]map[string]int, len(source))
+	for protocol, counts := range source {
+		out[protocol] = map[string]int{
+			"success": int(counts["success"]),
+			"fail":    int(counts["fail"]),
 		}
-		return out
 	}
-
-	currentUser, _ := c.Get("currentUser")
-
-	totalPages := int(total) / pageSize
-	if int(total)%pageSize > 0 {
-		totalPages++
-	}
-	if totalPages < 1 {
-		totalPages = 0
-	}
-
-	// 分页/筛选链接保留当前筛选条件（URL 编码防止特殊字符破坏链接）
-	query := map[string]string{
-		"protocol": url.QueryEscape(filter.Protocol),
-		"success":  url.QueryEscape(c.Query("success")),
-		"ip":       url.QueryEscape(filter.IP),
-		"username": url.QueryEscape(filter.Username),
-		"from":     url.QueryEscape(c.Query("from")),
-		"to":       url.QueryEscape(c.Query("to")),
-	}
-
-	c.HTML(200, "admin_protocol_logs", withLang(c, gin.H{
-		"currentUser":  currentUser,
-		"logs":         logs,
-		"total":        total,
-		"page":         page,
-		"pageSize":     pageSize,
-		"totalPages":   totalPages,
-		"filter":       query,
-		"todayStats":   normStats(todayStats),
-		"allStats":     normStats(allStats),
-		"keepDays":     h.protocolLogKeepDays,
-		"activeFolder": "protocol-logs",
-	}))
+	return out
 }
 
 // CleanupProtocolLogs 手动清理超出保留天数的协议日志。
 func (h *AdminHandler) CleanupProtocolLogs(c *gin.Context) {
 	_, _ = h.stores.ProtocolLogs.CleanupBefore(time.Now().AddDate(0, 0, -h.protocolLogKeepDays))
-	c.Redirect(http.StatusFound, "/admin/protocol-logs")
+	noContent(c)
 }
 
-// parseDateQuery 按 Web 展示时区解析 YYYY-MM-DD 日期，失败返回零值。
-// 解析结果转换为服务器本地时区，保证与库中时间序列化偏移一致。
+// parseDateQuery 按 Web 展示时区解析 YYYY-MM-DD 日期。
 func (h *AdminHandler) parseDateQuery(s string) time.Time {
 	if s == "" {
 		return time.Time{}
@@ -1045,210 +794,137 @@ func (h *AdminHandler) parseDateQuery(s string) time.Time {
 	return t.In(time.Local)
 }
 
-// ListMails renders the admin mail list page showing all messages across all users.
+// ListMails 返回全部用户的邮件列表。
 func (h *AdminHandler) ListMails(c *gin.Context) {
-	page := getPageParam(c, "page", 1)
+	page, size := parsePage(c, 20)
 	folder := c.Query("folder")
 
 	var messages []db.Message
 	var total int64
 	var err error
-
 	if folder != "" {
-		messages, total, err = h.stores.Mails.ListAllByFolder(folder, page, 20)
+		messages, total, err = h.stores.Mails.ListAllByFolder(folder, page, size)
 	} else {
-		messages, total, err = h.stores.Mails.ListAll(page, 20)
+		messages, total, err = h.stores.Mails.ListAll(page, size)
 	}
-
 	if err != nil {
-		c.String(http.StatusInternalServerError, i18n.TF(langOf(c), "加载邮件列表失败: %v", err))
+		failKey(c, http.StatusInternalServerError, "load_mails_failed", "加载邮件列表失败: %v", err)
 		return
 	}
 
-	currentUser, _ := c.Get("currentUser")
-
-	totalPages := int(total) / 20
-	if int(total)%20 > 0 {
-		totalPages++
+	items := make([]messageDTO, 0, len(messages))
+	for i := range messages {
+		dto := toMessageSummary(&messages[i])
+		if messages[i].User.ID != 0 {
+			dto.OwnerUsername = messages[i].User.Username
+		}
+		items = append(items, dto)
 	}
-	if totalPages < 1 {
-		totalPages = 0
-	}
-
-	c.HTML(200, "admin_mails", withLang(c, gin.H{
-		"currentUser":  currentUser,
-		"messages":     messages,
-		"total":        total,
-		"page":         page,
-		"pageSize":     20,
-		"totalPages":   totalPages,
-		"folder":       folder,
-		"activeFolder": "mails",
-	}))
+	ok(c, paginated(items, total, page, size))
 }
 
-// AdminViewMail renders the detail view of a specific mail for admin.
+// AdminViewMail 返回管理员视角的邮件详情。
 func (h *AdminHandler) AdminViewMail(c *gin.Context) {
-	id, err := strconv.ParseUint(c.Param("id"), 10, 64)
-	if err != nil {
-		c.String(http.StatusBadRequest, i18n.T(langOf(c), "无效的邮件ID"))
+	id, valid := parseIDParam(c)
+	if !valid {
 		return
 	}
-
-	msg, err := h.stores.Mails.GetByID(uint(id))
+	message, err := h.stores.Mails.GetByID(id)
 	if err != nil {
-		c.String(http.StatusNotFound, i18n.T(langOf(c), "邮件不存在"))
+		failKey(c, http.StatusNotFound, "message_not_found", "邮件不存在")
 		return
 	}
+	attachments, _ := h.stores.Attachments.ListByMessage(id)
 
-	// 加载附件
-	attachments, _ := h.stores.Attachments.ListByMessage(uint(id))
-
-	currentUser, _ := c.Get("currentUser")
-
-	c.HTML(200, "admin_mail_view", withLang(c, gin.H{
-		"currentUser":  currentUser,
-		"message":      msg,
-		"attachments":  attachments,
-		"activeFolder": "mails",
-	}))
+	owner := ""
+	if user, err := h.stores.Users.GetByID(message.UserID); err == nil {
+		owner = user.Username
+	}
+	ok(c, toMessageDetail(message, attachments, owner))
 }
 
-// AdminDownloadAttachment serves an attachment file for admin (bypasses user ownership check).
+// AdminDownloadAttachment serves an attachment file for admin.
 func (h *AdminHandler) AdminDownloadAttachment(c *gin.Context) {
-	id, err := strconv.ParseUint(c.Param("id"), 10, 64)
-	if err != nil {
-		c.String(http.StatusBadRequest, i18n.T(langOf(c), "无效的附件ID"))
+	id, valid := parseIDParam(c)
+	if !valid {
 		return
 	}
-
-	att, err := h.stores.Attachments.GetByID(uint(id))
+	attachment, err := h.stores.Attachments.GetByID(id)
 	if err != nil {
-		c.String(http.StatusNotFound, i18n.T(langOf(c), "附件不存在"))
+		failKey(c, http.StatusNotFound, "attachment_not_found", "附件不存在")
 		return
 	}
-
-	data, err := h.storage.Read(att.FilePath)
+	data, err := h.storage.Read(attachment.FilePath)
 	if err != nil {
-		c.String(http.StatusInternalServerError, i18n.T(langOf(c), "读取附件失败"))
+		failKey(c, http.StatusInternalServerError, "read_attachment_failed", "读取附件失败")
 		return
 	}
-
-	c.Header("Content-Disposition", formatContentDisposition(att.FileName))
-	c.Data(http.StatusOK, att.ContentType, data)
+	c.Header("Content-Disposition", formatContentDisposition(attachment.FileName))
+	c.Data(http.StatusOK, attachment.ContentType, data)
 }
 
-// ListOutbound renders the outbound delivery queue page.
+// ListOutbound 返回外发队列。
 func (h *AdminHandler) ListOutbound(c *gin.Context) {
-	page := getPageParam(c, "page", 1)
+	page, size := parsePage(c, 20)
 	status := c.Query("status")
 
-	items, total, err := h.stores.Outbound.List(page, 20, status)
+	items, total, err := h.stores.Outbound.List(page, size, status)
 	if err != nil {
-		c.String(http.StatusInternalServerError, i18n.TF(langOf(c), "加载外发队列失败: %v", err))
+		failKey(c, http.StatusInternalServerError, "load_outbound_failed", "加载外发队列失败: %v", err)
 		return
 	}
 
-	// Queue statistics for the summary cards.
-	statCounts := make(map[string]int64)
-	for _, s := range []string{
+	statusCounts := make(map[string]int64)
+	for _, name := range []string{
 		db.OutboundStatusPending,
 		db.OutboundStatusDeferred,
 		db.OutboundStatusSent,
 		db.OutboundStatusFailed,
+		db.OutboundStatusCanceled,
 	} {
-		n, _ := h.stores.Outbound.CountByStatus(s)
-		statCounts[s] = n
+		n, _ := h.stores.Outbound.CountByStatus(name)
+		statusCounts[name] = n
 	}
 
-	totalPages := int(total) / 20
-	if int(total)%20 > 0 {
-		totalPages++
-	}
-	if totalPages < 1 {
-		totalPages = 0
-	}
-
-	currentUser, _ := c.Get("currentUser")
-
-	c.HTML(200, "admin_outbound", withLang(c, gin.H{
-		"currentUser":  currentUser,
-		"items":        items,
-		"total":        total,
-		"page":         page,
-		"pageSize":     20,
-		"totalPages":   totalPages,
-		"status":       status,
-		"statCounts":   statCounts,
-		"statusText":   outbound.StatusText,
-		"activeFolder": "outbound",
-	}))
+	ok(c, gin.H{
+		"items":         items,
+		"total":         total,
+		"page":          page,
+		"page_size":     size,
+		"status_counts": statusCounts,
+	})
 }
 
 // RetryOutbound resets an outbound queue item for immediate redelivery.
 func (h *AdminHandler) RetryOutbound(c *gin.Context) {
-	id, err := strconv.ParseUint(c.Param("id"), 10, 64)
-	if err != nil {
-		c.String(http.StatusBadRequest, i18n.T(langOf(c), "无效的队列ID"))
+	id, valid := parseIDParam(c)
+	if !valid {
 		return
 	}
-
 	if h.outbound == nil {
-		c.String(http.StatusInternalServerError, i18n.T(langOf(c), "外发服务不可用"))
+		failKey(c, http.StatusInternalServerError, "outbound_unavailable", "外发服务不可用")
 		return
 	}
-	if err := h.outbound.Retry(uint(id)); err != nil {
-		c.String(http.StatusInternalServerError, i18n.TF(langOf(c), "重试失败: %v", err))
+	if err := h.outbound.Retry(id); err != nil {
+		failKey(c, http.StatusInternalServerError, "retry_failed", "重试失败: %v", err)
 		return
 	}
-
-	c.Redirect(http.StatusFound, "/admin/outbound")
+	noContent(c)
 }
 
 // CancelOutbound cancels a queued outbound message.
 func (h *AdminHandler) CancelOutbound(c *gin.Context) {
-	id, err := strconv.ParseUint(c.Param("id"), 10, 64)
-	if err != nil {
-		c.String(http.StatusBadRequest, i18n.T(langOf(c), "无效的队列ID"))
+	id, valid := parseIDParam(c)
+	if !valid {
 		return
 	}
-
 	if h.outbound == nil {
-		c.String(http.StatusInternalServerError, i18n.T(langOf(c), "外发服务不可用"))
+		failKey(c, http.StatusInternalServerError, "outbound_unavailable", "外发服务不可用")
 		return
 	}
-	if err := h.outbound.Cancel(uint(id)); err != nil {
-		c.String(http.StatusInternalServerError, i18n.TF(langOf(c), "取消失败: %v", err))
+	if err := h.outbound.Cancel(id); err != nil {
+		failKey(c, http.StatusInternalServerError, "cancel_failed", "取消失败: %v", err)
 		return
 	}
-
-	c.Redirect(http.StatusFound, "/admin/outbound")
-}
-
-// formIntOrDefault extracts an integer from a form field, returning the default if missing/invalid.
-
-// formIntOrDefault extracts an integer from a form field, returning the default if missing/invalid.
-func formIntOrDefault(c *gin.Context, key string, defaultVal int) int {
-	val := c.PostForm(key)
-	if val == "" {
-		return defaultVal
-	}
-	n, err := strconv.Atoi(val)
-	if err != nil {
-		return defaultVal
-	}
-	return n
-}
-
-// formUintOrDefault extracts a uint from a form field, returning the default if missing/invalid.
-func formUintOrDefault(c *gin.Context, key string, defaultVal uint) uint {
-	val := c.PostForm(key)
-	if val == "" {
-		return defaultVal
-	}
-	n, err := strconv.ParseUint(val, 10, 64)
-	if err != nil {
-		return defaultVal
-	}
-	return uint(n)
+	noContent(c)
 }

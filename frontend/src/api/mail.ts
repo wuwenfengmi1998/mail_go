@@ -1,0 +1,48 @@
+import { request, requestBlob } from './http'
+import type { Folder, MessageDetail, MessageSummary, Paginated } from './types'
+
+export function getFolders(): Promise<{ items: Folder[] }> {
+  return request<{ items: Folder[] }>('/folders')
+}
+
+export function getMessages(
+  folder: string,
+  page = 1,
+  pageSize = 20,
+): Promise<Paginated<MessageSummary>> {
+  const params = new URLSearchParams({
+    page: String(page),
+    page_size: String(pageSize),
+  })
+  return request<Paginated<MessageSummary>>(
+    `/folders/${encodeURIComponent(folder)}/messages?${params.toString()}`,
+  )
+}
+
+export function getMessage(id: number): Promise<MessageDetail> {
+  return request<MessageDetail>(`/messages/${id}`)
+}
+
+export function deleteMessage(id: number): Promise<{ action: 'trashed' | 'purged' }> {
+  return request<{ action: 'trashed' | 'purged' }>(`/messages/${id}`, { method: 'DELETE' })
+}
+
+export function restoreMessage(id: number): Promise<void> {
+  return request<void>(`/messages/${id}/restore`, { method: 'POST' })
+}
+
+export function purgeMessage(id: number): Promise<void> {
+  return request<void>(`/messages/${id}/permanent`, { method: 'DELETE' })
+}
+
+export function emptyFolder(name: string): Promise<void> {
+  return request<void>(`/folders/${encodeURIComponent(name)}/empty`, { method: 'POST' })
+}
+
+export function sendMessage(form: FormData): Promise<{ id: number }> {
+  return request<{ id: number }>('/messages', { method: 'POST', body: form })
+}
+
+export function downloadAttachment(id: number): Promise<Blob> {
+  return requestBlob(`/attachments/${id}`)
+}

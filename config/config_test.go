@@ -32,6 +32,21 @@ func TestGenerateSecretKey(t *testing.T) {
 	}
 }
 
+func TestLoadConfigPreservesZeroMaxPerDay(t *testing.T) {
+	path := filepath.Join(t.TempDir(), "mail_go.toml")
+	content := "[outbound]\nmax_per_day = 0\n"
+	if err := os.WriteFile(path, []byte(content), 0600); err != nil {
+		t.Fatal(err)
+	}
+	cfg, err := loadConfigFrom(path)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if cfg.Outbound.MaxPerDay != 0 {
+		t.Fatalf("max_per_day = %d, want 0 (external delivery disabled)", cfg.Outbound.MaxPerDay)
+	}
+}
+
 func TestLoadConfigFirstBootGeneratesSecretKey(t *testing.T) {
 	path := filepath.Join(t.TempDir(), "mail_go.toml")
 

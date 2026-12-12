@@ -11,207 +11,274 @@ import (
 
 	"mail_go/config"
 	"mail_go/internal/auth"
+	"mail_go/internal/db"
 	"mail_go/internal/i18n"
 	"mail_go/internal/store"
 
 	"github.com/gin-contrib/sessions"
 	"github.com/gin-gonic/gin"
+	"golang.org/x/crypto/bcrypt"
 )
 
-// AuthHandler handles authentication-related routes (login, logout, LDAP, OAuth2).
+// AuthHandler handles authentication-related JSON APIs.
 type AuthHandler struct {
-	stores  *store.Stores
-	authCfg config.AuthConfig
-	banCfg  config.BanConfig
+	stores   *store.Stores
+	authCfg  config.AuthConfig
+	banCfg   config.BanConfig
+	timezone string
 }
 
-// NewAuthHandler creates a new AuthHandler with the given stores, auth config, and ban config.
-func NewAuthHandler(stores *store.Stores, authCfg config.AuthConfig, banCfg config.BanConfig) *AuthHandler {
-	return &AuthHandler{stores: stores, authCfg: authCfg, banCfg: banCfg}
+// NewAuthHandler creates a new AuthHandler.
+func NewAuthHandler(stores *store.Stores, authCfg config.AuthConfig, banCfg config.BanConfig, timezone string) *AuthHandler {
+	return &AuthHandler{stores: stores, authCfg: authCfg, banCfg: banCfg, timezone: timezone}
 }
 
-// ShowLogin renders the login page.
-func (h *AuthHandler) ShowLogin(c *gin.Context) {
-	// If already logged in, redirect to inbox
-	session := sessions.Default(c)
-	if session.Get("userID") != nil {
-		c.Redirect(302, "/inbox")
-		return
-	}
-	c.HTML(200, "login", withLang(c, gin.H{
-		"error":          "",
-		"oauth2Enabled":  h.authCfg.OAuth2Enabled,
-		"ldapEnabled":    h.authCfg.LDAPEnabled,
-		"oauth2Provider": h.authCfg.OAuth2Provider,
-	}))
+type loginRequest struct {
+	Email    string `json:"email"`
+	Password string `json:"password"`
 }
 
-// DoLogin processes the login form submission.
-// It authenticates the user with email and password, sets session data
-// on success, or re-renders the login page with an error on failure.
-func (h *AuthHandler) DoLogin(c *gin.Context) {
-	ip := c.ClientIP()
+type ldapLoginRequest struct {
+	Username string `json:"username"`
+	Password string `json:"password"`
+}
 
-	// Check if IP is banned
-	banned, entry := h.stores.Bans.IsBanned(ip)
-	if banned {
-		c.HTML(http.StatusForbidden, "banned", withLang(c, gin.H{"entry": entry}))
-		return
+type passwordUpdateRequest struct {
+	OldPassword     string `json:"old_password"`
+	NewPassword     string `json:"new_password"`
+	ConfirmPassword string `json:"confirm_password"`
+}
+
+type languageUpdateRequest struct {
+	Language string `json:"language"`
+}
+
+type banDTO struct {
+	IPAddress string    `json:"ip_address"`
+	Reason    string    `json:"reason"`
+	FailCount int       `json:"fail_count"`
+	BanCount  int       `json:"ban_count"`
+	ExpiresAt time.Time `json:"expires_at"`
+}
+
+func toBanDTO(entry *db.BanEntry) *banDTO {
+	if entry == nil {
+		return nil
 	}
-
-	email := c.PostForm("email")
-	password := c.PostForm("password")
-
-	if email == "" || password == "" {
-		c.HTML(200, "login", withLang(c, gin.H{
-			"error":          i18n.T(langOf(c), "请输入邮箱和密码"),
-			"oauth2Enabled":  h.authCfg.OAuth2Enabled,
-			"ldapEnabled":    h.authCfg.LDAPEnabled,
-			"oauth2Provider": h.authCfg.OAuth2Provider,
-		}))
-		return
+	return &banDTO{
+		IPAddress: entry.IPAddress,
+		Reason:    entry.Reason,
+		FailCount: entry.FailCount,
+		BanCount:  entry.BanCount,
+		ExpiresAt: entry.ExpiresAt,
 	}
+}
 
-	user, err := h.stores.Users.Authenticate(email, password)
-	if err != nil {
-		// 区分失败性质：用户名存在（真实用户输错，保留宽限）vs
-		// 用户名不存在（枚举型爆破，跳过宽限首次触发即封）
-		knownUser := h.stores.Users.LoginExists(email)
-		banned, failCount := h.stores.RecordAuthFailure(ip, h.banCfg.MaxFailAttempts, h.banCfg.BanDurationMin, "登录失败次数过多", knownUser)
-		if banned {
-			entry, _ := h.stores.Bans.GetByIP(ip)
-			c.HTML(http.StatusForbidden, "banned", withLang(c, gin.H{"entry": entry}))
-			return
-		}
+func failBanned(c *gin.Context, entry *db.BanEntry) {
+	c.AbortWithStatusJSON(http.StatusForbidden, gin.H{
+		"error": i18n.T(langOf(c), "访问被禁止"),
+		"code":  "banned",
+		"ban":   toBanDTO(entry),
+	})
+}
 
-		remaining := h.banCfg.MaxFailAttempts - failCount
-		c.HTML(200, "login", withLang(c, gin.H{
-			"error":          i18n.TF(langOf(c), "用户名或密码错误，还剩 %d 次尝试机会", remaining),
-			"oauth2Enabled":  h.authCfg.OAuth2Enabled,
-			"ldapEnabled":    h.authCfg.LDAPEnabled,
-			"oauth2Provider": h.authCfg.OAuth2Provider,
-		}))
-		return
-	}
-
-	// Login successful: reset fail count
-	h.stores.Bans.ResetFail(ip)
-
-	// Set session values（先清空旧会话状态，防止残留值；记录登录时间
-	// 供中间件做绝对过期与滑动续期）
+// setLoginSession 写入登录会话（先清空旧状态，防止残留值）。
+func setLoginSession(c *gin.Context, user *db.User) error {
 	session := sessions.Default(c)
 	session.Clear()
 	session.Set("userID", user.ID)
 	session.Set("userEmail", user.Username+"@"+user.Domain.Name)
 	session.Set("isAdmin", user.IsAdmin)
 	session.Set("loginAt", time.Now().Unix())
-	if err := session.Save(); err != nil {
-		c.HTML(200, "login", withLang(c, gin.H{
-			"error":          i18n.T(langOf(c), "会话保存失败，请重试"),
-			"oauth2Enabled":  h.authCfg.OAuth2Enabled,
-			"ldapEnabled":    h.authCfg.LDAPEnabled,
-			"oauth2Provider": h.authCfg.OAuth2Provider,
-		}))
-		return
-	}
-
-	c.Redirect(302, "/inbox")
+	return session.Save()
 }
 
-// LDAPLogin handles LDAP authentication form submission.
-func (h *AuthHandler) LDAPLogin(c *gin.Context) {
-	ip := c.ClientIP()
+// SiteConfig 返回公开的前端配置（应用名、时区、外部登录开关）。
+func (h *AuthHandler) SiteConfig(c *gin.Context) {
+	ok(c, gin.H{
+		"name":            "MailGo",
+		"timezone":        h.timezone,
+		"oauth2_enabled":  h.authCfg.OAuth2Enabled,
+		"oauth2_provider": h.authCfg.OAuth2Provider,
+		"ldap_enabled":    h.authCfg.LDAPEnabled,
+	})
+}
 
-	// Check if IP is banned
-	banned, entry := h.stores.Bans.IsBanned(ip)
-	if banned {
-		c.HTML(http.StatusForbidden, "banned", withLang(c, gin.H{"entry": entry}))
+// BanStatus 返回当前客户端 IP 的封禁状态（封禁页展示用，允许被封 IP 访问）。
+func (h *AuthHandler) BanStatus(c *gin.Context) {
+	banned, entry := h.stores.Bans.IsBanned(c.ClientIP())
+	if !banned {
+		ok(c, gin.H{"banned": false})
+		return
+	}
+	ok(c, gin.H{"banned": true, "ban": toBanDTO(entry)})
+}
+
+// Login authenticates an email/password pair and creates a session.
+func (h *AuthHandler) Login(c *gin.Context) {
+	ip := c.ClientIP()
+	if banned, entry := h.stores.Bans.IsBanned(ip); banned {
+		failBanned(c, entry)
 		return
 	}
 
-	username := c.PostForm("username")
-	password := c.PostForm("password")
+	var req loginRequest
+	if err := c.ShouldBindJSON(&req); err != nil || req.Email == "" || req.Password == "" {
+		failKey(c, http.StatusBadRequest, "invalid_request", "请输入邮箱和密码")
+		return
+	}
 
-	if username == "" || password == "" {
-		c.HTML(200, "login", withLang(c, gin.H{
-			"error":          i18n.T(langOf(c), "请输入LDAP用户名和密码"),
-			"oauth2Enabled":  h.authCfg.OAuth2Enabled,
-			"ldapEnabled":    h.authCfg.LDAPEnabled,
-			"oauth2Provider": h.authCfg.OAuth2Provider,
-		}))
+	user, err := h.stores.Users.Authenticate(req.Email, req.Password)
+	if err != nil {
+		knownUser := h.stores.Users.LoginExists(req.Email)
+		banned, failCount := h.stores.RecordAuthFailure(ip, h.banCfg.MaxFailAttempts, h.banCfg.BanDurationMin, "登录失败次数过多", knownUser)
+		if banned {
+			entry, _ := h.stores.Bans.GetByIP(ip)
+			failBanned(c, entry)
+			return
+		}
+		remaining := h.banCfg.MaxFailAttempts - failCount
+		failKey(c, http.StatusUnauthorized, "invalid_credentials",
+			"用户名或密码错误，还剩 %d 次尝试机会", remaining)
+		return
+	}
+
+	h.stores.Bans.ResetFail(ip)
+	if err := setLoginSession(c, user); err != nil {
+		failKey(c, http.StatusInternalServerError, "session_failed", "会话保存失败，请重试")
+		return
+	}
+	ok(c, gin.H{"user": toUserDTO(user)})
+}
+
+// LDAPLogin handles LDAP authentication.
+func (h *AuthHandler) LDAPLogin(c *gin.Context) {
+	ip := c.ClientIP()
+	if banned, entry := h.stores.Bans.IsBanned(ip); banned {
+		failBanned(c, entry)
+		return
+	}
+
+	var req ldapLoginRequest
+	if err := c.ShouldBindJSON(&req); err != nil || req.Username == "" || req.Password == "" {
+		failKey(c, http.StatusBadRequest, "invalid_request", "请输入LDAP用户名和密码")
 		return
 	}
 
 	provider := auth.NewLDAPProvider(h.authCfg)
 	email, err := provider.Authenticate(map[string]string{
-		"username": username,
-		"password": password,
+		"username": req.Username,
+		"password": req.Password,
 	})
 	if err != nil {
 		log.Printf("LDAP 认证失败: %v", err)
-
-		// LDAP 侧用户存在性无法判定，保守按已知用户处理（保留宽限防误封）
 		banned, failCount := h.stores.RecordAuthFailure(ip, h.banCfg.MaxFailAttempts, h.banCfg.BanDurationMin, "LDAP 登录失败次数过多", true)
 		if banned {
 			entry, _ := h.stores.Bans.GetByIP(ip)
-			c.HTML(http.StatusForbidden, "banned", withLang(c, gin.H{"entry": entry}))
+			failBanned(c, entry)
 			return
 		}
-
 		remaining := h.banCfg.MaxFailAttempts - failCount
-		c.HTML(200, "login", withLang(c, gin.H{
-			"error":          i18n.TF(langOf(c), "LDAP 认证失败，还剩 %d 次尝试机会", remaining),
-			"oauth2Enabled":  h.authCfg.OAuth2Enabled,
-			"ldapEnabled":    h.authCfg.LDAPEnabled,
-			"oauth2Provider": h.authCfg.OAuth2Provider,
-		}))
+		failKey(c, http.StatusUnauthorized, "ldap_failed",
+			"LDAP 认证失败，还剩 %d 次尝试机会", remaining)
 		return
 	}
 
-	// Look up or auto-create user by email
 	user, err := h.stores.Users.GetByEmail(email)
 	if err != nil {
-		c.HTML(200, "login", withLang(c, gin.H{
-			"error":          i18n.T(langOf(c), "LDAP 账号未接入本系统，请联系管理员"),
-			"oauth2Enabled":  h.authCfg.OAuth2Enabled,
-			"ldapEnabled":    h.authCfg.LDAPEnabled,
-			"oauth2Provider": h.authCfg.OAuth2Provider,
-		}))
+		failKey(c, http.StatusForbidden, "user_not_provisioned", "LDAP 账号未接入本系统，请联系管理员")
 		return
 	}
-
 	if !user.IsActive {
-		c.HTML(200, "login", withLang(c, gin.H{
-			"error":          i18n.T(langOf(c), "用户已被禁用"),
-			"oauth2Enabled":  h.authCfg.OAuth2Enabled,
-			"ldapEnabled":    h.authCfg.LDAPEnabled,
-			"oauth2Provider": h.authCfg.OAuth2Provider,
-		}))
+		failKey(c, http.StatusForbidden, "account_disabled", "用户已被禁用")
 		return
 	}
 
-	// Login successful: reset fail count
 	h.stores.Bans.ResetFail(ip)
+	if err := setLoginSession(c, user); err != nil {
+		failKey(c, http.StatusInternalServerError, "session_failed", "会话保存失败，请重试")
+		return
+	}
+	ok(c, gin.H{"user": toUserDTO(user)})
+}
 
-	// Set session values（先清空旧会话状态，防止残留值；记录登录时间
-	// 供中间件做绝对过期与滑动续期）
-	session := sessions.Default(c)
-	session.Clear()
-	session.Set("userID", user.ID)
-	session.Set("userEmail", user.Username+"@"+user.Domain.Name)
-	session.Set("isAdmin", user.IsAdmin)
-	session.Set("loginAt", time.Now().Unix())
-	if err := session.Save(); err != nil {
-		c.HTML(200, "login", withLang(c, gin.H{
-			"error":          i18n.T(langOf(c), "会话保存失败，请重试"),
-			"oauth2Enabled":  h.authCfg.OAuth2Enabled,
-			"ldapEnabled":    h.authCfg.LDAPEnabled,
-			"oauth2Provider": h.authCfg.OAuth2Provider,
-		}))
+// Me returns the currently authenticated user.
+func (h *AuthHandler) Me(c *gin.Context) {
+	value, _ := c.Get("currentUser")
+	user, _ := value.(*db.User)
+	if user == nil {
+		failKey(c, http.StatusUnauthorized, "unauthenticated", "未登录")
+		return
+	}
+	ok(c, toUserDTO(user))
+}
+
+// UpdatePassword changes the current user's password.
+func (h *AuthHandler) UpdatePassword(c *gin.Context) {
+	value, _ := c.Get("currentUser")
+	currentUser, _ := value.(*db.User)
+	if currentUser == nil {
+		failKey(c, http.StatusUnauthorized, "unauthenticated", "未登录")
 		return
 	}
 
-	c.Redirect(302, "/inbox")
+	var req passwordUpdateRequest
+	if err := c.ShouldBindJSON(&req); err != nil {
+		failKey(c, http.StatusBadRequest, "invalid_request", "请求参数无效")
+		return
+	}
+
+	if err := bcrypt.CompareHashAndPassword([]byte(currentUser.PasswordHash), []byte(req.OldPassword)); err != nil {
+		failKey(c, http.StatusBadRequest, "current_password_wrong", "当前密码不正确")
+		return
+	}
+	if req.NewPassword == "" {
+		failKey(c, http.StatusBadRequest, "new_password_required", "新密码不能为空")
+		return
+	}
+	if len(req.NewPassword) < minPasswordLength {
+		failKey(c, http.StatusBadRequest, "password_too_short", "密码长度至少为 8 个字符")
+		return
+	}
+	if req.NewPassword != req.ConfirmPassword {
+		failKey(c, http.StatusBadRequest, "password_mismatch", "两次输入的密码不一致")
+		return
+	}
+
+	hashedPassword, err := bcrypt.GenerateFromPassword([]byte(req.NewPassword), bcrypt.DefaultCost)
+	if err != nil {
+		failKey(c, http.StatusInternalServerError, "password_hash_failed", "密码加密失败")
+		return
+	}
+	if err := h.stores.Users.UpdatePassword(currentUser.ID, string(hashedPassword)); err != nil {
+		failKey(c, http.StatusInternalServerError, "password_update_failed", "密码更新失败")
+		return
+	}
+	currentUser.MustChangePassword = false
+	noContent(c)
+}
+
+// UpdateLanguage persists the interface language preference.
+func (h *AuthHandler) UpdateLanguage(c *gin.Context) {
+	value, _ := c.Get("currentUser")
+	currentUser, _ := value.(*db.User)
+	if currentUser == nil {
+		failKey(c, http.StatusUnauthorized, "unauthenticated", "未登录")
+		return
+	}
+
+	var req languageUpdateRequest
+	if err := c.ShouldBindJSON(&req); err != nil {
+		failKey(c, http.StatusBadRequest, "invalid_request", "请求参数无效")
+		return
+	}
+	lang := normLang(req.Language)
+	if err := h.stores.Users.UpdateLanguage(currentUser.ID, lang); err != nil {
+		failKey(c, http.StatusInternalServerError, "language_update_failed", "语言偏好保存失败")
+		return
+	}
+	currentUser.Language = lang
+	noContent(c)
 }
 
 // OAuth2 state cookie 配置。state 用于防止登录 CSRF / 授权码注入：
@@ -235,19 +302,14 @@ func randomOAuth2State() (string, error) {
 	return hex.EncodeToString(buf), nil
 }
 
-// oauth2LoginVars 是登录模板所需的公共变量。
-func (h *AuthHandler) oauth2LoginVars() gin.H {
-	return gin.H{
-		"oauth2Enabled":  h.authCfg.OAuth2Enabled,
-		"ldapEnabled":    h.authCfg.LDAPEnabled,
-		"oauth2Provider": h.authCfg.OAuth2Provider,
-	}
+func redirectLoginError(c *gin.Context, code string) {
+	c.Redirect(http.StatusFound, "/login?error="+code)
 }
 
 // OAuth2Start redirects to the OAuth2 provider's authorization page.
 func (h *AuthHandler) OAuth2Start(c *gin.Context) {
 	if !h.authCfg.OAuth2Enabled {
-		c.String(http.StatusBadRequest, i18n.T(langOf(c), "OAuth2 未启用"))
+		failKey(c, http.StatusBadRequest, "oauth2_disabled", "OAuth2 未启用")
 		return
 	}
 
@@ -255,31 +317,25 @@ func (h *AuthHandler) OAuth2Start(c *gin.Context) {
 	state, err := randomOAuth2State()
 	if err != nil {
 		log.Printf("生成 OAuth2 state 失败: %v", err)
-		c.String(http.StatusInternalServerError, i18n.T(langOf(c), "OAuth2 登录暂不可用，请稍后重试"))
+		failKey(c, http.StatusInternalServerError, "oauth2_unavailable", "OAuth2 登录暂不可用，请稍后重试")
 		return
 	}
 	c.SetCookie(oauth2StateCookie, state, oauth2StateMaxAge, "/auth/oauth2", "", true, true)
 	c.Redirect(http.StatusFound, provider.GetAuthURL(state))
 }
 
-// OAuth2Callback handles the OAuth2 provider's callback after user authorization.
+// OAuth2Callback handles the OAuth2 provider's callback after authorization.
 func (h *AuthHandler) OAuth2Callback(c *gin.Context) {
 	if !h.authCfg.OAuth2Enabled {
-		c.String(http.StatusBadRequest, i18n.T(langOf(c), "OAuth2 未启用"))
+		redirectLoginError(c, "oauth_failed")
 		return
 	}
 
-	// 校验 state：必须与发起授权时下发的随机值一致（常量时间比较）。
-	// 缺失或不匹配视为登录 CSRF / 授权码注入，直接拒绝。
 	cookieState, cookieErr := c.Cookie(oauth2StateCookie)
 	reqState := c.Query("state")
 	if cookieErr != nil || reqState == "" ||
 		subtle.ConstantTimeCompare([]byte(cookieState), []byte(reqState)) != 1 {
-		c.HTML(http.StatusForbidden, "login", withLang(c, func() gin.H {
-			v := h.oauth2LoginVars()
-			v["error"] = i18n.T(langOf(c), "OAuth2 state 校验失败，请重新发起登录")
-			return v
-		}()))
+		redirectLoginError(c, "oauth_state")
 		return
 	}
 	// state 一次性使用：无论后续成败都立即失效
@@ -287,12 +343,7 @@ func (h *AuthHandler) OAuth2Callback(c *gin.Context) {
 
 	code := c.Query("code")
 	if code == "" {
-		c.HTML(200, "login", withLang(c, gin.H{
-			"error":          i18n.T(langOf(c), "OAuth2 授权码缺失"),
-			"oauth2Enabled":  h.authCfg.OAuth2Enabled,
-			"ldapEnabled":    h.authCfg.LDAPEnabled,
-			"oauth2Provider": h.authCfg.OAuth2Provider,
-		}))
+		redirectLoginError(c, "oauth_failed")
 		return
 	}
 
@@ -300,62 +351,31 @@ func (h *AuthHandler) OAuth2Callback(c *gin.Context) {
 	email, err := provider.HandleCallback(code)
 	if err != nil {
 		log.Printf("OAuth2 回调失败: %v", err)
-		c.HTML(200, "login", withLang(c, gin.H{
-			"error":          i18n.T(langOf(c), "OAuth2 认证失败，请重试或联系管理员"),
-			"oauth2Enabled":  h.authCfg.OAuth2Enabled,
-			"ldapEnabled":    h.authCfg.LDAPEnabled,
-			"oauth2Provider": h.authCfg.OAuth2Provider,
-		}))
+		redirectLoginError(c, "oauth_failed")
 		return
 	}
 
-	// Look up user by email
 	user, err := h.stores.Users.GetByEmail(email)
 	if err != nil {
-		c.HTML(200, "login", withLang(c, gin.H{
-			"error":          i18n.T(langOf(c), "OAuth2 账号未接入本系统，请联系管理员"),
-			"oauth2Enabled":  h.authCfg.OAuth2Enabled,
-			"ldapEnabled":    h.authCfg.LDAPEnabled,
-			"oauth2Provider": h.authCfg.OAuth2Provider,
-		}))
+		redirectLoginError(c, "user_not_provisioned")
 		return
 	}
-
 	if !user.IsActive {
-		c.HTML(200, "login", withLang(c, gin.H{
-			"error":          i18n.T(langOf(c), "用户已被禁用"),
-			"oauth2Enabled":  h.authCfg.OAuth2Enabled,
-			"ldapEnabled":    h.authCfg.LDAPEnabled,
-			"oauth2Provider": h.authCfg.OAuth2Provider,
-		}))
+		redirectLoginError(c, "account_disabled")
 		return
 	}
 
-	// Set session values（先清空旧会话状态，防止残留值；记录登录时间
-	// 供中间件做绝对过期与滑动续期）
-	session := sessions.Default(c)
-	session.Clear()
-	session.Set("userID", user.ID)
-	session.Set("userEmail", user.Username+"@"+user.Domain.Name)
-	session.Set("isAdmin", user.IsAdmin)
-	session.Set("loginAt", time.Now().Unix())
-	if err := session.Save(); err != nil {
-		c.HTML(200, "login", withLang(c, gin.H{
-			"error":          i18n.T(langOf(c), "会话保存失败，请重试"),
-			"oauth2Enabled":  h.authCfg.OAuth2Enabled,
-			"ldapEnabled":    h.authCfg.LDAPEnabled,
-			"oauth2Provider": h.authCfg.OAuth2Provider,
-		}))
+	if err := setLoginSession(c, user); err != nil {
+		redirectLoginError(c, "session_failed")
 		return
 	}
-
-	c.Redirect(302, "/inbox")
+	c.Redirect(http.StatusFound, "/")
 }
 
-// DoLogout clears the session and redirects to the login page.
-func (h *AuthHandler) DoLogout(c *gin.Context) {
+// Logout clears the session.
+func (h *AuthHandler) Logout(c *gin.Context) {
 	session := sessions.Default(c)
 	session.Clear()
-	session.Save()
-	c.Redirect(302, "/login")
+	_ = session.Save()
+	noContent(c)
 }

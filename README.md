@@ -11,7 +11,8 @@ Web frontend layout: top navigation + left folder sidebar + mail list (three-col
 - **Inbound sender authentication**: SPF / DKIM / DMARC verification for anonymous inbound mail, with results written to `Authentication-Results` and shown in the web mail view; tag-only by default (no rejection) to avoid breaking forwarded mail, disable with `[smtp] inbound_auth = "off"`
 - **External delivery**: authenticated users can send mail to external addresses (Gmail/Outlook, etc.), with a built-in outbound queue, **concurrent worker pool delivery** (default 4 workers + max 2 concurrent connections per recipient domain), direct MX delivery, STARTTLS, exponential backoff retry, bounce notifications and DKIM signing
 - **Multi-language UI (i18n)**: Chinese / English / Japanese, selectable in user settings (or auto-follow the browser language via Accept-Language; English is the fallback), covering all user and admin pages, 12-hour time formats (AM/PM) and error messages
-- **Web mail**: folder data-driven (Web and IMAP share the same MailboxService — whatever IMAP LIST returns is what the UI shows), system folders (Inbox / Sent / Drafts / Trash) plus custom folder management, delete moves to Trash (with restore / permanent delete / empty Trash), unread badges and search filters, select-all / batch delete, sender avatars, rich text editing (Quill.js), attachment upload/download
+- **Modern SPA frontend**: Vue 3 + TypeScript + Tailwind CSS 4, light/dark modes and four color themes, talking to a Gin JSON API; the Vite build is embedded into the single Go binary
+- **Web mail**: folder data-driven (Web and IMAP share the same MailboxService — whatever IMAP LIST returns is what the UI shows), system folders (Inbox / Sent / Drafts / Trash) plus custom folder management, delete moves to Trash (with restore / permanent delete / empty Trash), unread badges and search filters, select-all / batch delete, sender avatars, rich text editing (Quill 2), attachment upload/download
 - **Admin console**: domain management, user management, automatic DKIM key generation, DNS configuration hints, full mail browsing, outbound queue management, IP ban management, dashboard statistics, all timestamps displayed as 12-hour format (AM/PM) in the web timezone
 - **Protocol call logs**: every SMTP/IMAP/POP3 connection automatically records source IP, username, success/failure, failure reason and operation summary; filterable by protocol/status/IP/user/time for analyzing password brute-force, relay abuse and other attacks (kept 30 days by default, auto-cleaned)
 - **IMAP new-mail push**: real-time push after local delivery (SMTP/Web compose) — clients hanging on IDLE receive new-mail notifications instantly (no polling); read/star/delete changes made by other clients are also synced in real time (IMAP STORE/EXPUNGE, POP3 delete, Web mark-read/delete)
@@ -37,8 +38,26 @@ Web frontend layout: top navigation + left folder sidebar + mail list (three-col
 
 ### Build
 
+Requirements: Go 1.25+ and Node.js 22.18+ / 24.12+ (frontend build).
+
 ```bash
+./run.sh
+```
+
+Or manually:
+
+```bash
+cd frontend && npm ci && npm run build && cd ..
 go build -o mailgo .
+```
+
+The Vite build output (`frontend` → `internal/web/dist`) is embedded into the
+binary with `go:embed`, so deployment only needs the single `mailgo` executable.
+
+Development mode (Vite on :5173 + Go API on :8080, non-privileged mail ports):
+
+```bash
+./dev.sh
 ```
 
 ### Start
@@ -445,18 +464,13 @@ mailgo/
 │   │   ├── oauth2.go                # OAuth2 authentication
 │   │   └── ldap.go                  # LDAP authentication
 │   └── web/
-│       ├── server.go                # web routing and template loading
-│       ├── handlers/
-│       │   ├── auth.go              # login/logout/OAuth2/LDAP
-│       │   ├── mail.go              # mailbox operations
-│       │   └── admin.go             # admin console
-│       ├── middleware/
-│       │   ├── auth.go              # session authentication
-│       │   ├── admin.go             # admin authorization
-│       │   └── ban.go               # IP ban check
-│       └── templates/               # HTML templates
-│           ├── *.html               # user pages
-│           └── admin/*.html         # admin pages
+│       ├── server.go                # SPA hosting, static assets and API routes
+│       ├── handlers/                # JSON API (auth / mail / admin)
+│       ├── middleware/              # session / admin / ban / CSP
+│       └── dist/                    # Vite build output (embedded via go:embed)
+├── frontend/                        # Vue 3 SPA source
+│   ├── src/                         # views, components, stores, i18n
+│   └── vite.config.ts
 └── .gitignore
 ```
 
@@ -546,8 +560,11 @@ The mail service requires the following DNS records (the admin console → DNS h
 | Component | Technology |
 |-----------|------------|
 | Language | Go 1.25+ |
-| Web framework | Gin |
-| Template engine | html/template |
+| Web framework | Gin (JSON API + SPA hosting) |
+| Frontend | Vue 3 + TypeScript + Vite |
+| UI / styling | Tailwind CSS 4, theme tokens, light/dark modes |
+| State / routing / i18n | Pinia + Vue Router + vue-i18n |
+| Frontend delivery | Vite build embedded via go:embed |
 | ORM | GORM |
 | Database | SQLite (default) / MySQL |
 | Config format | TOML |
@@ -555,7 +572,7 @@ The mail service requires the following DNS records (the admin console → DNS h
 | IMAP | github.com/emersion/go-imap/v2 |
 | POP3 | hand-implemented TCP protocol |
 | Password hashing | golang.org/x/crypto/bcrypt |
-| Rich text | Quill.js (embedded via go:embed, works offline) |
+| Rich text | Quill 2 (bundled by Vite, works offline) |
 | OAuth2 | golang.org/x/oauth2 |
 | LDAP | github.com/go-ldap/ldap/v3 |
 | DKIM | RSA 2048 auto-generated |

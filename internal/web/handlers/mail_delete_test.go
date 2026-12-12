@@ -5,10 +5,10 @@ package handlers
 // （与 IMAP 会话共用同一份实现）。
 
 import (
-	"html/template"
 	"net/http"
 	"net/http/httptest"
 	"path/filepath"
+	"strconv"
 	"testing"
 	"time"
 
@@ -41,19 +41,16 @@ func newMailTestHandler(t *testing.T) (*MailHandler, *store.Stores) {
 func newMailTestRouter(h *MailHandler) *gin.Engine {
 	gin.SetMode(gin.TestMode)
 	r := gin.New()
-	// Folder 页渲染需要模板（与 oauth2 测试共用同一份测试函数表）
-	tmpl := template.Must(template.New("").Funcs(testTemplateFuncs()).ParseGlob(filepath.Join("..", "templates", "*.html")))
-	r.SetHTMLTemplate(tmpl)
 	r.Use(func(c *gin.Context) {
 		c.Set("userID", uint(1))
 		c.Set("currentUser", &db.User{ID: 1, Username: "alice", Domain: db.Domain{Name: "example.com"}})
+		c.Set("lang", "zh")
 		c.Next()
 	})
-	r.POST("/mail/delete/:id", h.Delete)
-	r.POST("/mail/restore/:id", h.Restore)
-	r.POST("/mail/purge/:id", h.Purge)
-	r.POST("/folder/:name/empty", h.EmptyFolder)
-	r.GET("/folder/:name", h.Folder)
+	r.DELETE("/api/messages/:id", h.Delete)
+	r.POST("/api/messages/:id/restore", h.Restore)
+	r.POST("/api/folders/:name/empty", h.EmptyFolder)
+	r.GET("/api/folders/:name/messages", h.Folder)
 	return r
 }
 
@@ -87,14 +84,12 @@ func TestWebDeleteMovesToTrash(t *testing.T) {
 	msg := seedWebMsg(t, stores, "INBOX")
 	r := newMailTestRouter(h)
 
-	// 收件箱删除 → 移入垃圾箱（非物理删除）
 	w := httptest.NewRecorder()
-	req := httptest.NewRequest(http.MethodPost, "/mail/delete/"+itoa(msg.ID), nil)
-	req.Header.Set("Referer", "/folder/INBOX")
+	req := httptest.NewRequest(http.MethodDelete, "/api/messages/"+strconv.FormatUint(uint64(msg.ID), 10), nil)
 	r.ServeHTTP(w, req)
 
-	if w.Code != http.StatusFound {
-		t.Fatalf("delete status = %d, want 302", w.Code)
+	if w.Code != http.StatusOK {
+		t.Fatalf("delete status = %d, want 200", w.Code)
 	}
 	folder, ok := msgFolder(t, stores, msg.ID)
 	if !ok || folder != "Trash" {
@@ -103,9 +98,11 @@ func TestWebDeleteMovesToTrash(t *testing.T) {
 
 	// 垃圾箱中再删除 → 彻底删除
 	w2 := httptest.NewRecorder()
-	req2 := httptest.NewRequest(http.MethodPost, "/mail/delete/"+itoa(msg.ID), nil)
-	req2.Header.Set("Referer", "/folder/Trash")
+	req2 := httptest.NewRequest(http.MethodDelete, "/api/messages/"+strconv.FormatUint(uint64(msg.ID), 10), nil)
 	r.ServeHTTP(w2, req2)
+	if w2.Code != http.StatusOK {
+		t.Fatalf("trash delete status = %d, want 200", w2.Code)
+	}
 	if _, ok := msgFolder(t, stores, msg.ID); ok {
 		t.Fatal("trash delete should purge the message")
 	}
@@ -117,11 +114,11 @@ func TestWebRestoreToInbox(t *testing.T) {
 	r := newMailTestRouter(h)
 
 	w := httptest.NewRecorder()
-	req := httptest.NewRequest(http.MethodPost, "/mail/restore/"+itoa(msg.ID), nil)
+	req := httptest.NewRequest(http.MethodPost, "/api/messages/"+strconv.FormatUint(uint64(msg.ID), 10)+"/restore", nil)
 	r.ServeHTTP(w, req)
 
-	if w.Code != http.StatusFound {
-		t.Fatalf("restore status = %d, want 302", w.Code)
+	if w.Code != http.StatusNoContent {
+		t.Fatalf("restore status = %d, want 204", w.Code)
 	}
 	folder, ok := msgFolder(t, stores, msg.ID)
 	if !ok || folder != "INBOX" {
@@ -136,11 +133,11 @@ func TestWebEmptyFolderPurgesAll(t *testing.T) {
 	r := newMailTestRouter(h)
 
 	w := httptest.NewRecorder()
-	req := httptest.NewRequest(http.MethodPost, "/folder/Trash/empty", nil)
+	req := httptest.NewRequest(http.MethodPost, "/api/folders/Trash/empty", nil)
 	r.ServeHTTP(w, req)
 
-	if w.Code != http.StatusFound {
-		t.Fatalf("empty status = %d, want 302", w.Code)
+	if w.Code != http.StatusNoContent {
+		t.Fatalf("empty status = %d, want 204", w.Code)
 	}
 	count, err := stores.Mails.CountByUserAndFolder(1, "Trash")
 	if err != nil || count != 0 {
@@ -148,41 +145,28 @@ func TestWebEmptyFolderPurgesAll(t *testing.T) {
 	}
 }
 
-func TestWebFolderPageListsDynamicFolders(t *testing.T) {
+func TestWebFolderAPIListsDynamicFolders(t *testing.T) {
 	h, stores := newMailTestHandler(t)
 	seedWebMsg(t, stores, "INBOX")
 	r := newMailTestRouter(h)
 
-	// IMAP CREATE 语义创建的自定义文件夹（经同一 MailboxService）
 	svc := imap_server.NewMailboxService(stores)
 	if err := svc.Create(1, "工作"); err != nil {
 		t.Fatalf("create custom mailbox: %v", err)
 	}
 
 	w := httptest.NewRecorder()
-	req := httptest.NewRequest(http.MethodGet, "/folder/工作", nil)
+	req := httptest.NewRequest(http.MethodGet, "/api/folders/工作/messages", nil)
 	r.ServeHTTP(w, req)
 	if w.Code != http.StatusOK {
-		t.Fatalf("custom folder page status = %d, want 200", w.Code)
+		t.Fatalf("custom folder status = %d, want 200", w.Code)
 	}
 
 	// 不存在的文件夹 → 404
 	w2 := httptest.NewRecorder()
-	req2 := httptest.NewRequest(http.MethodGet, "/folder/不存在", nil)
+	req2 := httptest.NewRequest(http.MethodGet, "/api/folders/不存在/messages", nil)
 	r.ServeHTTP(w2, req2)
 	if w2.Code != http.StatusNotFound {
 		t.Fatalf("missing folder status = %d, want 404", w2.Code)
 	}
-}
-
-func itoa(n uint) string {
-	if n == 0 {
-		return "0"
-	}
-	var b []byte
-	for n > 0 {
-		b = append([]byte{byte('0' + n%10)}, b...)
-		n /= 10
-	}
-	return string(b)
 }

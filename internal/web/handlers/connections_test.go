@@ -53,8 +53,8 @@ func TestDisconnectConnection(t *testing.T) {
 	r.POST("/admin/connections/:id/disconnect", h.DisconnectConnection)
 
 	rec := performPost(r, "/admin/connections/1/disconnect")
-	if rec.Code != 302 {
-		t.Fatalf("status = %d, want 302", rec.Code)
+	if rec.Code != 204 {
+		t.Fatalf("status = %d, want 204", rec.Code)
 	}
 
 	// 该 IP 的两个连接都被断开，其他连接不受影响

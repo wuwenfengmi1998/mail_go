@@ -4,7 +4,6 @@ package handlers
 // 长度。含纯函数校验与 handler 层拒绝路径。
 
 import (
-	"html/template"
 	"net/http"
 	"net/http/httptest"
 	"path/filepath"
@@ -66,7 +65,7 @@ func newAdminTestHandler(t *testing.T) (*AdminHandler, *store.Stores) {
 		t.Fatal(err)
 	}
 	stores := store.NewStores(gdb)
-	if err := stores.Users.Create(&db.User{ID: 1, Username: "admin", Domain: db.Domain{Name: "example.com"}, DomainID: 1, IsAdmin: true}); err != nil {
+	if err := stores.Users.Create(&db.User{ID: 1, Username: "admin", Domain: db.Domain{Name: "example.com"}, DomainID: 1, IsAdmin: true, IsActive: true}); err != nil {
 		t.Fatal(err)
 	}
 	attStorage := storage.NewAttachmentStorage(t.TempDir())
@@ -76,24 +75,22 @@ func newAdminTestHandler(t *testing.T) (*AdminHandler, *store.Stores) {
 func newAdminTestRouter(h *AdminHandler) *gin.Engine {
 	gin.SetMode(gin.TestMode)
 	r := gin.New()
-	tmpl := template.Must(template.New("").Funcs(testTemplateFuncs()).ParseGlob(filepath.Join("..", "templates", "*.html")))
-	template.Must(tmpl.ParseGlob(filepath.Join("..", "templates", "admin", "*.html")))
-	r.SetHTMLTemplate(tmpl)
 	r.Use(func(c *gin.Context) {
 		c.Set("userID", uint(1))
 		c.Set("currentUser", &db.User{ID: 1, Username: "admin", Domain: db.Domain{Name: "example.com"}, IsAdmin: true})
+		c.Set("lang", "zh")
 		c.Next()
 	})
-	r.POST("/admin/users", h.CreateUser)
-	r.POST("/admin/users/:id", h.UpdateUser)
-	r.POST("/admin/domains", h.CreateDomain)
+	r.POST("/api/admin/users", h.CreateUser)
+	r.PUT("/api/admin/users/:id", h.UpdateUser)
+	r.POST("/api/admin/domains", h.CreateDomain)
 	return r
 }
 
-func postForm(r *gin.Engine, path, form string) *httptest.ResponseRecorder {
+func sendJSON(r *gin.Engine, method, path, body string) *httptest.ResponseRecorder {
 	w := httptest.NewRecorder()
-	req := httptest.NewRequest(http.MethodPost, path, strings.NewReader(form))
-	req.Header.Set("Content-Type", "application/x-www-form-urlencoded")
+	req := httptest.NewRequest(method, path, strings.NewReader(body))
+	req.Header.Set("Content-Type", "application/json")
 	r.ServeHTTP(w, req)
 	return w
 }
@@ -102,7 +99,7 @@ func TestCreateUserRejectsInvalidUsername(t *testing.T) {
 	h, stores := newAdminTestHandler(t)
 	r := newAdminTestRouter(h)
 
-	w := postForm(r, "/admin/users", "username=a@b&password=secret123&domain_id=1")
+	w := sendJSON(r, http.MethodPost, "/api/admin/users", `{"username":"a@b","password":"secret123","domain_id":1}`)
 	if w.Code != http.StatusBadRequest {
 		t.Fatalf("status = %d, want 400", w.Code)
 	}
@@ -115,7 +112,7 @@ func TestCreateUserRejectsShortPassword(t *testing.T) {
 	h, stores := newAdminTestHandler(t)
 	r := newAdminTestRouter(h)
 
-	w := postForm(r, "/admin/users", "username=bob&password=short&domain_id=1")
+	w := sendJSON(r, http.MethodPost, "/api/admin/users", `{"username":"bob","password":"short","domain_id":1}`)
 	if w.Code != http.StatusBadRequest {
 		t.Fatalf("status = %d, want 400", w.Code)
 	}
@@ -128,9 +125,9 @@ func TestCreateUserAcceptsValidInput(t *testing.T) {
 	h, stores := newAdminTestHandler(t)
 	r := newAdminTestRouter(h)
 
-	w := postForm(r, "/admin/users", "username=bob&password=secret123&domain_id=1")
-	if w.Code != http.StatusFound {
-		t.Fatalf("status = %d, want 302", w.Code)
+	w := sendJSON(r, http.MethodPost, "/api/admin/users", `{"username":"bob","password":"secret123","domain_id":1,"quota_gb":5,"language":"auto"}`)
+	if w.Code != http.StatusCreated {
+		t.Fatalf("status = %d, want 201", w.Code)
 	}
 	if _, total, _ := stores.Users.ListAll(1, 100); total != 2 {
 		t.Fatalf("user count = %d, want 2", total)
@@ -141,7 +138,7 @@ func TestUpdateUserRejectsInvalidUsername(t *testing.T) {
 	h, stores := newAdminTestHandler(t)
 	r := newAdminTestRouter(h)
 
-	w := postForm(r, "/admin/users/1", "username=a@b")
+	w := sendJSON(r, http.MethodPut, "/api/admin/users/1", `{"username":"a@b"}`)
 	if w.Code != http.StatusBadRequest {
 		t.Fatalf("status = %d, want 400", w.Code)
 	}
@@ -158,7 +155,7 @@ func TestCreateDomainRejectsInvalidName(t *testing.T) {
 	h, stores := newAdminTestHandler(t)
 	r := newAdminTestRouter(h)
 
-	w := postForm(r, "/admin/domains", "name=a@b")
+	w := sendJSON(r, http.MethodPost, "/api/admin/domains", `{"name":"a@b"}`)
 	if w.Code != http.StatusBadRequest {
 		t.Fatalf("status = %d, want 400", w.Code)
 	}
@@ -171,9 +168,9 @@ func TestCreateDomainAcceptsValidName(t *testing.T) {
 	h, stores := newAdminTestHandler(t)
 	r := newAdminTestRouter(h)
 
-	w := postForm(r, "/admin/domains", "name=corp.example.net")
-	if w.Code != http.StatusFound {
-		t.Fatalf("status = %d, want 302", w.Code)
+	w := sendJSON(r, http.MethodPost, "/api/admin/domains", `{"name":"corp.example.net","smtp_port":25,"imap_port":143,"pop3_port":110}`)
+	if w.Code != http.StatusCreated {
+		t.Fatalf("status = %d, want 201", w.Code)
 	}
 	if _, total, _ := stores.Domains.List(1, 100); total != 2 {
 		t.Fatalf("domain count = %d, want 2", total)

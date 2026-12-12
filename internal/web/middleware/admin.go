@@ -3,7 +3,6 @@ package middleware
 import (
 	"net/http"
 
-	"mail_go/internal/db"
 	"mail_go/internal/i18n"
 
 	"github.com/gin-gonic/gin"
@@ -14,25 +13,26 @@ import (
 func AdminMiddleware() gin.HandlerFunc {
 	return func(c *gin.Context) {
 		lang := i18n.FromAcceptLanguage(c.GetHeader("Accept-Language"))
-		if v, ok := c.Get("lang"); ok {
-			if s, ok := v.(string); ok && i18n.Supported(s) {
+		if value, ok := c.Get("lang"); ok {
+			if s, ok := value.(string); ok && i18n.Supported(s) {
 				lang = s
 			}
 		}
-		userVal, exists := c.Get("currentUser")
-		if !exists {
-			c.String(http.StatusForbidden, i18n.T(lang, "禁止访问"))
-			c.Abort()
+		user := CurrentUser(c)
+		if user == nil {
+			c.AbortWithStatusJSON(http.StatusForbidden, gin.H{
+				"error": i18n.T(lang, "禁止访问"),
+				"code":  "forbidden",
+			})
 			return
 		}
-
-		user, ok := userVal.(*db.User)
-		if !ok || !user.IsAdmin {
-			c.String(http.StatusForbidden, i18n.T(lang, "禁止访问：需要管理员权限"))
-			c.Abort()
+		if !user.IsAdmin {
+			c.AbortWithStatusJSON(http.StatusForbidden, gin.H{
+				"error": i18n.T(lang, "禁止访问：需要管理员权限"),
+				"code":  "forbidden",
+			})
 			return
 		}
-
 		c.Next()
 	}
 }

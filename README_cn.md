@@ -11,7 +11,8 @@ Web 前端的布局：顶部导航 + 左侧文件夹栏 + 邮件列表三栏设�
 - **入站发件人认证**：对匿名入站邮件执行 SPF / DKIM / DMARC 校验，结果写入 `Authentication-Results` 头并在 Web 邮件详情中展示；默认只标记不拒收，避免误伤转发邮件，可用 `[smtp] inbound_auth = "off"` 关闭
 - **外部投递**：认证用户可向外部邮箱（Gmail/Outlook 等）发送邮件，内置外发队列、**并发 worker 池投递**（默认 4 线程 + 每收件域并发上限 2）、MX 直投、STARTTLS、指数退避重试、退信通知与 DKIM 签名
 - **多语言界面（i18n）**：中文 / 英文 / 日文，在「设置」页可选择界面语言（或自动跟随浏览器 Accept-Language，英语兜底），覆盖全部用户页与管理后台、12 小时制时间与错误提示
-- **Web 邮箱**：文件夹数据驱动（Web 与 IMAP 共享 MailboxService，IMAP LIST 返回什么界面就显示什么），系统文件夹（收件箱 / 已发送 / 草稿箱 / 垃圾箱）与自定义文件夹管理、删除邮件移入垃圾箱（支持恢复 / 彻底删除 / 清空）、未读角标与搜索过滤、全选 / 批量删除、发件人头像、富文本编辑（Quill.js）、附件上传/下载
+- **现代化 SPA 前端**：Vue 3 + TypeScript + Tailwind CSS 4，支持亮/暗色与四套主题色，通过 Gin JSON API 与后端交互；Vite 构建产物内嵌进单个 Go 二进制
+- **Web 邮箱**：文件夹数据驱动（Web 与 IMAP 共享 MailboxService，IMAP LIST 返回什么界面就显示什么），系统文件夹（收件箱 / 已发送 / 草稿箱 / 垃圾箱）与自定义文件夹管理、删除邮件移入垃圾箱（支持恢复 / 彻底删除 / 清空）、未读角标与搜索过滤、全选 / 批量删除、发件人头像、富文本编辑（Quill 2）、附件上传/下载
 - **管理后台**：域名管理、用户管理、DKIM 密钥自动生成、DNS 配置提示、全量邮件查看、外发队列管理、IP 封禁管理、仪表盘统计、时间统一按 Web 时区显示 12 小时制（上午/下午）
 - **协议调用日志**：SMTP / IMAP / POP3 每次连接自动记录来源 IP、用户名、成功/失败、失败原因与操作摘要，可按协议/状态/IP/用户名/时间筛选，用于分析密码爆破、中继滥用等攻击行为（默认保留 30 天，自动清理）
 - **IMAP 新邮件推送**：本地投递（SMTP/Web 写信）成功后实时推送，挂起 IDLE 的客户端即时收到新邮件通知（无需轮询）；其他客户端造成的已读/星标/删除变化也实时同步（IMAP STORE/EXPUNGE、POP3 删除、Web 标已读/删除）
@@ -37,8 +38,26 @@ Web 前端的布局：顶部导航 + 左侧文件夹栏 + 邮件列表三栏设�
 
 ### 编译
 
+环境要求：Go 1.25+、Node.js 22.18+ / 24.12+（构建前端）。
+
 ```bash
+./run.sh
+```
+
+或手动分步：
+
+```bash
+cd frontend && npm ci && npm run build && cd ..
 go build -o mailgo .
+```
+
+前端构建产物（`frontend` → `internal/web/dist`）通过 `go:embed` 打进二进制，
+部署时只需要单个 `mailgo` 可执行文件。
+
+开发模式（Vite :5173 + Go API :8080，邮件协议使用非特权端口）：
+
+```bash
+./dev.sh
 ```
 
 ### 启动
@@ -435,18 +454,13 @@ mailgo/
 │   │   ├── oauth2.go                # OAuth2 认证
 │   │   └── ldap.go                  # LDAP 认证
 │   └── web/
-│       ├── server.go                 # Web 路由与模板加载
-│       ├── handlers/
-│       │   ├── auth.go              # 登录/登出/OAuth2/LDAP
-│       │   ├── mail.go              # 邮箱操作
-│       │   └── admin.go             # 管理后台
-│       ├── middleware/
-│       │   ├── auth.go              # 会话认证
-│       │   ├── admin.go             # 管理员权限
-│       │   └── ban.go               # IP 封禁检查
-│       └── templates/               # HTML 模板
-│           ├── *.html               # 用户页面
-│           └── admin/*.html          # 管理页面
+│       ├── server.go                 # SPA 托管、静态资源与 API 路由
+│       ├── handlers/                 # JSON API（认证 / 邮件 / 管理后台）
+│       ├── middleware/               # 会话 / 管理员 / 封禁 / CSP
+│       └── dist/                     # Vite 构建产物（go:embed）
+├── frontend/                         # Vue 3 SPA 源码
+│   ├── src/                          # 页面、组件、状态与多语言
+│   └── vite.config.ts
 └── .gitignore
 ```
 
@@ -536,8 +550,11 @@ sudo journalctl -u mailgo -f
 | 组件 | 技术 |
 |------|------|
 | 语言 | Go 1.25+ |
-| Web 框架 | Gin |
-| 模板引擎 | html/template |
+| Web 框架 | Gin（JSON API + SPA 托管） |
+| 前端 | Vue 3 + TypeScript + Vite |
+| UI / 样式 | Tailwind CSS 4、主题 token、亮/暗色模式 |
+| 状态 / 路由 / 多语言 | Pinia + Vue Router + vue-i18n |
+| 前端交付 | Vite 构建产物经 go:embed 内嵌 |
 | ORM | GORM |
 | 数据库 | SQLite（默认）/ MySQL |
 | 配置格式 | TOML |
@@ -545,7 +562,7 @@ sudo journalctl -u mailgo -f
 | IMAP | github.com/emersion/go-imap/v2 |
 | POP3 | 手工实现 TCP 协议 |
 | 密码哈希 | golang.org/x/crypto/bcrypt |
-| 富文本 | Quill.js（go:embed 内嵌，离线可用） |
+| 富文本 | Quill 2（Vite 打包，离线可用） |
 | OAuth2 | golang.org/x/oauth2 |
 | LDAP | github.com/go-ldap/ldap/v3 |
 | DKIM | RSA 2048 自动生成 |

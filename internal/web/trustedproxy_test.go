@@ -15,17 +15,17 @@ import (
 // 返回使用的请求。
 func doLoginFailure(t *testing.T, ws *WebServer, remoteAddr, xff string) {
 	t.Helper()
-	form := strings.NewReader("email=nobody@example.com&password=wrong")
-	req := httptest.NewRequest(http.MethodPost, "/login", form)
-	req.Header.Set("Content-Type", "application/x-www-form-urlencoded")
+	body := strings.NewReader(`{"email":"nobody@example.com","password":"wrong"}`)
+	req := httptest.NewRequest(http.MethodPost, "/api/auth/login", body)
+	req.Header.Set("Content-Type", "application/json")
 	req.RemoteAddr = remoteAddr
 	if xff != "" {
 		req.Header.Set("X-Forwarded-For", xff)
 	}
 	w := httptest.NewRecorder()
 	ws.Handler().ServeHTTP(w, req)
-	if w.Code != http.StatusOK { // 登录失败重渲染登录页
-		t.Fatalf("login failure status = %d, want 200", w.Code)
+	if w.Code != http.StatusUnauthorized {
+		t.Fatalf("login failure status = %d, want 401", w.Code)
 	}
 }
 

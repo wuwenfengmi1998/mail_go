@@ -1,8 +1,10 @@
 package middleware
 
 import (
+	"net/http"
 	"time"
 
+	"mail_go/internal/db"
 	"mail_go/internal/i18n"
 	"mail_go/internal/store"
 
@@ -36,37 +38,39 @@ func sessionInt64(v interface{}) (int64, bool) {
 	}
 }
 
+func unauthenticated(c *gin.Context, lang string) {
+	c.AbortWithStatusJSON(http.StatusUnauthorized, gin.H{
+		"error": i18n.T(lang, "未登录"),
+		"code":  "unauthenticated",
+	})
+}
+
 // AuthMiddleware checks for a valid session and loads the current user
-// into the Gin context. If no valid session exists, it redirects to /login.
+// into the Gin context. API requests receive JSON 401 instead of a redirect.
 func AuthMiddleware(stores *store.Stores) gin.HandlerFunc {
 	return func(c *gin.Context) {
+		lang := i18n.FromAcceptLanguage(c.GetHeader("Accept-Language"))
 		session := sessions.Default(c)
 		userID := session.Get("userID")
 		if userID == nil {
-			c.Redirect(302, "/login")
-			c.Abort()
+			unauthenticated(c, lang)
 			return
 		}
 
-		// 会话绝对过期：登录超过 7 天强制重新登录；
-		// 滑动续期：活跃会话每 12 小时刷新一次 loginAt。
 		if loginAt, ok := sessionInt64(session.Get("loginAt")); ok {
 			elapsed := time.Since(time.Unix(loginAt, 0))
 			if elapsed > sessionAbsoluteMaxAge {
 				session.Clear()
-				session.Save()
-				c.Redirect(302, "/login")
-				c.Abort()
+				_ = session.Save()
+				unauthenticated(c, lang)
 				return
 			}
 			if elapsed > sessionSlidingRefresh {
 				session.Set("loginAt", time.Now().Unix())
-				session.Save()
+				_ = session.Save()
 			}
 		}
 
-		// userID is stored as uint in session, but sessions.Get returns interface{}
-		// which may be stored as int or uint depending on the underlying store.
 		var id uint
 		switch v := userID.(type) {
 		case uint:
@@ -79,34 +83,54 @@ func AuthMiddleware(stores *store.Stores) gin.HandlerFunc {
 			id = uint(v)
 		default:
 			session.Clear()
-			session.Save()
-			c.Redirect(302, "/login")
-			c.Abort()
+			_ = session.Save()
+			unauthenticated(c, lang)
 			return
 		}
 
 		user, err := stores.Users.GetByID(id)
 		if err != nil {
 			session.Clear()
-			session.Save()
-			c.Redirect(302, "/login")
-			c.Abort()
+			_ = session.Save()
+			unauthenticated(c, lang)
 			return
 		}
 
-		// 首次登录/密码被重置的用户必须先修改密码才能使用其他功能
-		if user.MustChangePassword && c.Request.URL.Path != "/settings" && c.Request.URL.Path != "/logout" {
-			c.Redirect(302, "/settings?force=1")
-			c.Abort()
+		resolvedLang := i18n.Resolve(user.Language, c.GetHeader("Accept-Language"))
+
+		// 首次登录/密码被重置的用户必须先修改密码；仅放行读取自身信息、
+		// 修改密码与退出登录接口。
+		if user.MustChangePassword && !isPasswordChangeAllowedPath(c.Request.URL.Path) {
+			c.AbortWithStatusJSON(http.StatusForbidden, gin.H{
+				"error": i18n.T(resolvedLang, "请先修改密码"),
+				"code":  "password_change_required",
+			})
 			return
 		}
 
-		// 解析界面语言：用户偏好 auto 时按浏览器 Accept-Language 选择，
-		// 最终兜底英语。模板数据与错误提示统一使用该值。
-		c.Set("lang", i18n.Resolve(user.Language, c.GetHeader("Accept-Language")))
-
+		c.Set("lang", resolvedLang)
 		c.Set("currentUser", user)
 		c.Set("userID", id)
 		c.Next()
 	}
+}
+
+// isPasswordChangeAllowedPath 返回强制改密期间仍可访问的 API 路径。
+func isPasswordChangeAllowedPath(path string) bool {
+	switch path {
+	case "/api/me", "/api/me/password", "/api/auth/logout", "/api/site", "/api/ban-status":
+		return true
+	default:
+		return false
+	}
+}
+
+// CurrentUser 从 context 取当前用户（供中间件/处理函数复用）。
+func CurrentUser(c *gin.Context) *db.User {
+	if value, exists := c.Get("currentUser"); exists {
+		if user, ok := value.(*db.User); ok {
+			return user
+		}
+	}
+	return nil
 }

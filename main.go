@@ -6,6 +6,7 @@ import (
 	"crypto/x509"
 	"crypto/x509/pkix"
 	"encoding/pem"
+	"flag"
 	"fmt"
 	"log"
 	"math/big"
@@ -193,7 +194,18 @@ func ensureSelfSignedCert(certPath, keyPath, domain string) error {
 
 func main() {
 	// 1. Load configuration
-	cfg, err := config.LoadConfig()
+	configPath := flag.String("c", "", "配置文件路径（留空使用平台默认路径）")
+	flag.Parse()
+
+	var (
+		cfg *config.Config
+		err error
+	)
+	if *configPath != "" {
+		cfg, err = config.LoadConfigFrom(*configPath)
+	} else {
+		cfg, err = config.LoadConfig()
+	}
 	if err != nil {
 		log.Fatalf("加载配置失败: %v", err)
 	}

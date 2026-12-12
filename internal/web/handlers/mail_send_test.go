@@ -6,7 +6,6 @@ package handlers
 
 import (
 	"bytes"
-	"html/template"
 	"mime/multipart"
 	"net/http"
 	"net/http/httptest"
@@ -15,6 +14,7 @@ import (
 	"strings"
 	"testing"
 
+	"mail_go/config"
 	"mail_go/internal/db"
 	dkimgen "mail_go/internal/dkim"
 	"mail_go/internal/imap_server"
@@ -67,15 +67,16 @@ func newSendTestHandler(t *testing.T) (*MailHandler, *store.Stores, string) {
 func newSendTestRouter(h *MailHandler) *gin.Engine {
 	gin.SetMode(gin.TestMode)
 	r := gin.New()
-	tmpl := template.Must(template.New("").Funcs(testTemplateFuncs()).ParseGlob(filepath.Join("..", "templates", "*.html")))
-	r.SetHTMLTemplate(tmpl)
+	authHandler := NewAuthHandler(h.stores, config.AuthConfig{}, config.BanConfig{}, "Asia/Shanghai")
 	r.Use(func(c *gin.Context) {
+		user, _ := h.stores.Users.GetByID(1)
 		c.Set("userID", uint(1))
-		c.Set("currentUser", &db.User{ID: 1, Username: "alice", Domain: db.Domain{Name: "example.com"}})
+		c.Set("currentUser", user)
+		c.Set("lang", "zh")
 		c.Next()
 	})
-	r.POST("/compose", h.DoSend)
-	r.POST("/settings", h.UpdateSettings)
+	r.POST("/api/messages", h.DoSend)
+	r.PUT("/api/me/password", authHandler.UpdatePassword)
 	return r
 }
 
@@ -100,7 +101,7 @@ func newComposeRequest(t *testing.T, to string, attachments map[string]string) *
 	if err := mw.Close(); err != nil {
 		t.Fatal(err)
 	}
-	req := httptest.NewRequest(http.MethodPost, "/compose", body)
+	req := httptest.NewRequest(http.MethodPost, "/api/messages", body)
 	req.Header.Set("Content-Type", mw.FormDataContentType())
 	return req
 }
@@ -138,8 +139,8 @@ func TestDoSendKeepsQuotaOnSuccess(t *testing.T) {
 	w := httptest.NewRecorder()
 	r.ServeHTTP(w, newComposeRequest(t, "bob@example.com", map[string]string{"a.txt": "hello world"}))
 
-	if w.Code != http.StatusFound {
-		t.Fatalf("status = %d, want 302", w.Code)
+	if w.Code != http.StatusCreated {
+		t.Fatalf("status = %d, want 201", w.Code)
 	}
 	u, err := stores.Users.GetByID(1)
 	if err != nil {
@@ -177,10 +178,10 @@ func TestUpdateSettingsRejectsShortPassword(t *testing.T) {
 		t.Fatal(err)
 	}
 
-	form := strings.NewReader("old_password=secret123&new_password=short&confirm_password=short")
+	form := strings.NewReader(`{"old_password":"secret123","new_password":"short","confirm_password":"short"}`)
 	w := httptest.NewRecorder()
-	req := httptest.NewRequest(http.MethodPost, "/settings", form)
-	req.Header.Set("Content-Type", "application/x-www-form-urlencoded")
+	req := httptest.NewRequest(http.MethodPut, "/api/me/password", form)
+	req.Header.Set("Content-Type", "application/json")
 	r.ServeHTTP(w, req)
 
 	if w.Code != http.StatusBadRequest {
@@ -205,8 +206,8 @@ func TestDoSendStampsLocalSubmissionAuthentication(t *testing.T) {
 
 	w := httptest.NewRecorder()
 	r.ServeHTTP(w, newComposeRequest(t, "bob@example.com", nil))
-	if w.Code != http.StatusFound {
-		t.Fatalf("status = %d, want 302", w.Code)
+	if w.Code != http.StatusCreated {
+		t.Fatalf("status = %d, want 201", w.Code)
 	}
 
 	msgs, total, err := stores.Mails.ListByUserAndFolder(2, "INBOX", 1, 10)

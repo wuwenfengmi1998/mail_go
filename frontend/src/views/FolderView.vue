@@ -1,0 +1,408 @@
+<script setup lang="ts">
+import { computed, ref, watch } from 'vue'
+import { useI18n } from 'vue-i18n'
+import { useRoute, useRouter } from 'vue-router'
+import { deleteMessage, emptyFolder, getMessages, restoreMessage } from '@/api/mail'
+import type { MessageSummary } from '@/api/types'
+import ConfirmDialog from '@/components/common/ConfirmDialog.vue'
+import EmptyState from '@/components/common/EmptyState.vue'
+import PaginationBar from '@/components/common/PaginationBar.vue'
+import UserAvatar from '@/components/common/UserAvatar.vue'
+import MailLayout from '@/components/layout/MailLayout.vue'
+import { useFoldersStore } from '@/stores/folders'
+import { useSiteStore } from '@/stores/site'
+import { folderLabel, formatShortDate } from '@/utils/format'
+
+const PAGE_SIZE = 20
+
+const { t, locale } = useI18n()
+const route = useRoute()
+const router = useRouter()
+const site = useSiteStore()
+const folders = useFoldersStore()
+
+const messages = ref<MessageSummary[]>([])
+const total = ref(0)
+const loading = ref(false)
+const error = ref('')
+const selected = ref(new Set<number>())
+const filterText = ref('')
+const busy = ref(false)
+
+const folderName = computed(() => String(route.params.name ?? 'INBOX'))
+const page = computed(() => {
+  const value = Number(route.query.page)
+  return Number.isFinite(value) && value > 0 ? value : 1
+})
+const isTrash = computed(() => folderName.value.toLowerCase() === 'trash')
+const isSentLike = computed(() => {
+  const name = folderName.value.toLowerCase()
+  return name === 'sent' || name === 'drafts'
+})
+const title = computed(() => folderLabel(t, folderName.value))
+
+const filtered = computed(() => {
+  const query = filterText.value.trim().toLowerCase()
+  if (!query) {
+    return messages.value
+  }
+  return messages.value.filter((message) =>
+    `${message.from_name} ${message.from_email} ${message.to_name} ${message.subject} ${message.snippet}`
+      .toLowerCase()
+      .includes(query),
+  )
+})
+
+const allSelected = computed(
+  () => filtered.value.length > 0 && filtered.value.every((message) => selected.value.has(message.id)),
+)
+const selectedCount = computed(() => selected.value.size)
+
+interface DialogState {
+  open: boolean
+  type: 'batch' | 'empty' | 'row'
+  targetId: number
+  title: string
+  message: string
+}
+
+const dialog = ref<DialogState>({
+  open: false,
+  type: 'batch',
+  targetId: 0,
+  title: '',
+  message: '',
+})
+
+async function load() {
+  loading.value = true
+  error.value = ''
+  selected.value = new Set()
+  try {
+    const response = await getMessages(folderName.value, page.value, PAGE_SIZE)
+    messages.value = response.items
+    total.value = response.total
+  } catch (err) {
+    error.value = err instanceof Error ? err.message : t('common.network')
+  } finally {
+    loading.value = false
+  }
+}
+
+watch(
+  () => [folderName.value, page.value],
+  () => {
+    filterText.value = ''
+    void load()
+  },
+  { immediate: true },
+)
+
+watch(
+  () => route.query.q,
+  (value) => {
+    filterText.value = typeof value === 'string' ? value : ''
+    selected.value = new Set()
+  },
+  { immediate: true },
+)
+
+function onFilterInput() {
+  selected.value = new Set()
+  const query = { ...route.query }
+  const value = filterText.value.trim()
+  if (value) {
+    query.q = value
+  } else {
+    delete query.q
+  }
+  void router.replace({ query })
+}
+
+function toggleSelectAll() {
+  if (allSelected.value) {
+    selected.value = new Set()
+    return
+  }
+  selected.value = new Set(filtered.value.map((message) => message.id))
+}
+
+function toggleSelected(id: number) {
+  if (selected.value.has(id)) {
+    selected.value.delete(id)
+  } else {
+    selected.value.add(id)
+  }
+}
+
+function goPage(value: number) {
+  void router.push({ query: { ...route.query, page: String(value) } })
+}
+
+function openMail(message: MessageSummary) {
+  void router.push({
+    name: 'mail',
+    params: { name: folderName.value, id: message.id },
+  })
+}
+
+function openBatchDelete() {
+  if (!selected.value.size) return
+  dialog.value = {
+    open: true,
+    type: 'batch',
+    targetId: 0,
+    title: t('mail.list.delete'),
+    message: t('mail.list.batchDeleteConfirm', { count: selected.value.size }),
+  }
+}
+
+function openEmptyFolder() {
+  dialog.value = {
+    open: true,
+    type: 'empty',
+    targetId: 0,
+    title: t('mail.list.emptyTrash'),
+    message: isTrash.value
+      ? t('mail.list.emptyTrashConfirm')
+      : t('mail.list.emptyFolderConfirm', { name: title.value }),
+  }
+}
+
+function openRowDelete(message: MessageSummary) {
+  dialog.value = {
+    open: true,
+    type: 'row',
+    targetId: message.id,
+    title: isTrash.value ? t('mail.list.permanentDelete') : t('mail.list.delete'),
+    message: isTrash.value
+      ? t('mail.list.permanentDeleteConfirm')
+      : t('mail.list.deleteConfirm'),
+  }
+}
+
+async function confirmDialog() {
+  busy.value = true
+  error.value = ''
+  try {
+    if (dialog.value.type === 'batch') {
+      const ids = Array.from(selected.value)
+      for (const id of ids) {
+        await deleteMessage(id)
+      }
+    } else if (dialog.value.type === 'empty') {
+      await emptyFolder(folderName.value)
+    } else if (dialog.value.type === 'row') {
+      await deleteMessage(dialog.value.targetId)
+    }
+    dialog.value.open = false
+    await load()
+    await folders.load(true)
+  } catch (err) {
+    error.value = err instanceof Error ? err.message : t('common.network')
+  } finally {
+    busy.value = false
+  }
+}
+
+async function restoreRow(message: MessageSummary) {
+  busy.value = true
+  try {
+    await restoreMessage(message.id)
+    await load()
+    await folders.load(true)
+  } catch (err) {
+    error.value = err instanceof Error ? err.message : t('common.network')
+  } finally {
+    busy.value = false
+  }
+}
+
+function displayName(message: MessageSummary): string {
+  return isSentLike.value ? message.to_name || message.to_email : message.from_name || message.from_email
+}
+
+function displayAddress(message: MessageSummary): string {
+  return isSentLike.value ? message.to_email : message.from_email
+}
+</script>
+
+<template>
+  <MailLayout>
+    <section class="flex min-h-[calc(100vh-9.5rem)] flex-col overflow-hidden rounded-2xl bg-surface shadow-sm ring-1 ring-line">
+      <header class="flex flex-wrap items-center gap-2 border-b border-line px-4 py-3 sm:px-5">
+        <h1 class="mr-auto text-base font-semibold">{{ title }}</h1>
+        <div class="flex h-8 w-40 items-center gap-2 rounded-full border border-line bg-page px-3 sm:w-56">
+          <svg class="h-3.5 w-3.5 text-content-3" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round">
+            <circle cx="11" cy="11" r="7" />
+            <path d="m20 20-3.5-3.5" />
+          </svg>
+          <input
+            v-model="filterText"
+            type="search"
+            :placeholder="t('header.searchPlaceholder')"
+            class="h-full w-full bg-transparent text-xs outline-none placeholder:text-content-3"
+            @input="onFilterInput"
+          />
+        </div>
+        <button
+          type="button"
+          class="flex h-8 items-center gap-1.5 rounded-full border border-line px-3 text-xs text-content-2 transition-colors hover:border-primary hover:text-primary"
+          @click="load"
+        >
+          <svg class="h-3.5 w-3.5" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round">
+            <polyline points="23 4 23 10 17 10" />
+            <path d="M20.49 15a9 9 0 1 1-2.12-9.36L23 10" />
+          </svg>
+          {{ t('common.refresh') }}
+        </button>
+      </header>
+
+      <div class="flex flex-wrap items-center gap-3 border-b border-line px-4 py-2.5 text-sm sm:px-5">
+        <label class="flex cursor-pointer select-none items-center gap-2 text-xs text-content-2">
+          <input
+            type="checkbox"
+            :checked="allSelected"
+            class="h-4 w-4 accent-[var(--app-primary)]"
+            @change="toggleSelectAll"
+          />
+          {{ t('mail.list.selectAll') }}
+        </label>
+        <button
+          type="button"
+          class="flex h-8 items-center rounded-full border border-line px-3 text-xs text-content-2 transition-colors hover:border-red-400 hover:text-red-500 disabled:cursor-not-allowed disabled:opacity-50"
+          :disabled="!selectedCount"
+          @click="openBatchDelete"
+        >
+          {{ isTrash ? t('mail.list.permanentDelete') : t('mail.list.delete') }}
+        </button>
+        <button
+          v-if="isTrash"
+          type="button"
+          class="flex h-8 items-center rounded-full border border-line px-3 text-xs text-content-2 transition-colors hover:border-red-400 hover:text-red-500"
+          @click="openEmptyFolder"
+        >
+          {{ t('mail.list.emptyTrash') }}
+        </button>
+        <span class="ml-auto text-xs text-content-3">
+          {{ t('folders.count', { count: total }) }}
+        </span>
+      </div>
+
+      <p
+        v-if="error"
+        class="m-3 rounded-lg bg-red-500/10 px-3 py-2 text-xs text-red-500 dark:text-red-400"
+      >
+        {{ error }}
+      </p>
+
+      <div v-if="loading" class="flex-1">
+        <div v-for="index in 6" :key="index" class="flex items-center gap-3 border-b border-line/70 px-5 py-4">
+          <span class="h-9 w-9 animate-pulse rounded-full bg-line" />
+          <span class="h-3 w-32 animate-pulse rounded bg-line" />
+          <span class="h-3 flex-1 animate-pulse rounded bg-line/70" />
+        </div>
+      </div>
+
+      <EmptyState
+        v-else-if="!filtered.length"
+        class="flex-1"
+        :icon="isTrash ? '🗑' : '📭'"
+        :text="t('folders.noMessages')"
+      />
+
+      <ul v-else class="flex-1 divide-y divide-line/70">
+        <li
+          v-for="message in filtered"
+          :key="message.id"
+          class="group flex cursor-pointer items-center gap-3 px-4 py-3 transition-colors hover:bg-page sm:px-5"
+          :class="selected.has(message.id) ? 'bg-primary/5' : ''"
+          @click="openMail(message)"
+        >
+          <label class="flex items-center" @click.stop>
+            <input
+              type="checkbox"
+              :checked="selected.has(message.id)"
+              class="h-4 w-4 accent-[var(--app-primary)]"
+              @change="toggleSelected(message.id)"
+            />
+          </label>
+          <UserAvatar :name="displayAddress(message)" size-class="h-9 w-9 text-xs" />
+          <div class="min-w-0 flex-1">
+            <div class="flex items-center gap-2">
+              <span
+                v-if="!message.is_read"
+                class="h-1.5 w-1.5 shrink-0 rounded-full bg-primary"
+              />
+              <span
+                class="truncate text-sm"
+                :class="message.is_read ? 'text-content-2' : 'font-semibold text-content-1'"
+              >
+                {{ displayName(message) }}
+              </span>
+              <span
+                class="hidden truncate text-sm sm:block"
+                :class="message.is_read ? 'text-content-1' : 'font-medium text-content-1'"
+              >
+                {{ message.subject || t('mail.list.noSubject') }}
+              </span>
+              <span
+                v-if="message.has_html && !message.snippet"
+                class="hidden shrink-0 rounded-full bg-page px-2 py-0.5 text-[10px] text-content-3 md:inline"
+              >
+                HTML
+              </span>
+              <span class="ml-auto shrink-0 text-[11px] text-content-3">
+                {{ formatShortDate(message.date, locale, site.site.timezone) }}
+              </span>
+            </div>
+            <div class="mt-0.5 flex items-center gap-2">
+              <span class="truncate text-xs text-content-2 sm:hidden">
+                {{ message.subject || t('mail.list.noSubject') }}
+              </span>
+              <span class="hidden truncate text-xs text-content-3 sm:block">
+                {{ message.snippet || (message.has_html ? t('mail.list.htmlMail') : '') }}
+              </span>
+            </div>
+          </div>
+          <button
+            v-if="isTrash"
+            type="button"
+            class="hidden h-8 w-8 shrink-0 place-items-center rounded-full text-content-3 transition-colors hover:bg-page hover:text-primary sm:grid"
+            :title="t('mail.list.restore')"
+            @click.stop="restoreRow(message)"
+          >
+            <svg class="h-4 w-4" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round">
+              <polyline points="1 4 1 10 7 10" />
+              <path d="M3.51 15a9 9 0 1 0 2.13-9.36L1 10" />
+            </svg>
+          </button>
+          <button
+            type="button"
+            class="hidden h-8 w-8 shrink-0 place-items-center rounded-full text-content-3 transition-colors hover:bg-red-500/10 hover:text-red-500 sm:grid"
+            :title="isTrash ? t('mail.list.permanentDelete') : t('mail.list.delete')"
+            @click.stop="openRowDelete(message)"
+          >
+            <svg class="h-4 w-4" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round">
+              <polyline points="3 6 5 6 21 6" />
+              <path d="M19 6v14a2 2 0 0 1-2 2H7a2 2 0 0 1-2-2V6m3 0V4a2 2 0 0 1 2-2h4a2 2 0 0 1 2 2v2" />
+            </svg>
+          </button>
+        </li>
+      </ul>
+
+      <div v-if="total > PAGE_SIZE" class="border-t border-line px-4 pb-3 sm:px-5">
+        <PaginationBar :page="page" :page-size="PAGE_SIZE" :total="total" @update:page="goPage" />
+      </div>
+    </section>
+
+    <ConfirmDialog
+      :open="dialog.open"
+      :title="dialog.title"
+      :message="dialog.message"
+      :busy="busy"
+      @confirm="confirmDialog"
+      @cancel="dialog.open = false"
+    />
+  </MailLayout>
+</template>
