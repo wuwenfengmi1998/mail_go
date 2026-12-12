@@ -147,20 +147,91 @@ func TestDoSendKeepsQuotaOnSuccess(t *testing.T) {
 		t.Fatal(err)
 	}
 	if u.UsedBytes != 11 {
-		t.Fatalf("used_bytes = %d, want 11", u.UsedBytes)
+		t.Fatalf("sender used_bytes = %d, want 11", u.UsedBytes)
 	}
 
 	sent, total, err := stores.Mails.ListByUserAndFolder(1, "Sent", 1, 50)
 	if err != nil || total != 1 || len(sent) != 1 {
 		t.Fatalf("sent copies = %d (err=%v), want 1", len(sent), err)
 	}
-	atts, err := stores.Attachments.ListByMessage(sent[0].ID)
-	if err != nil || len(atts) != 1 {
-		t.Fatalf("attachments = %d (err=%v), want 1", len(atts), err)
+	sentAtts, err := stores.Attachments.ListByMessage(sent[0].ID)
+	if err != nil || len(sentAtts) != 1 {
+		t.Fatalf("sent attachments = %d (err=%v), want 1", len(sentAtts), err)
 	}
-	content, err := os.ReadFile(filepath.Join(attDir, atts[0].FilePath))
+	content, err := os.ReadFile(filepath.Join(attDir, sentAtts[0].FilePath))
 	if err != nil || string(content) != "hello world" {
-		t.Fatalf("attachment file missing or wrong content (err=%v)", err)
+		t.Fatalf("sent attachment file missing or wrong content (err=%v)", err)
+	}
+
+	// 收件人 INBOX 副本必须拥有自己的附件记录与文件，并独立计费。
+	bob, err := stores.Users.GetByID(2)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if bob.UsedBytes != 11 {
+		t.Fatalf("recipient used_bytes = %d, want 11", bob.UsedBytes)
+	}
+	inbox, inboxTotal, err := stores.Mails.ListByUserAndFolder(2, "INBOX", 1, 50)
+	if err != nil || inboxTotal != 1 || len(inbox) != 1 {
+		t.Fatalf("inbox copies = %d (err=%v), want 1", len(inbox), err)
+	}
+	inboxAtts, err := stores.Attachments.ListByMessage(inbox[0].ID)
+	if err != nil || len(inboxAtts) != 1 {
+		t.Fatalf("inbox attachments = %d (err=%v), want 1", len(inboxAtts), err)
+	}
+	if inboxAtts[0].FilePath == sentAtts[0].FilePath {
+		t.Fatal("inbox and sent copies must not share the same attachment file")
+	}
+	inboxContent, err := os.ReadFile(filepath.Join(attDir, inboxAtts[0].FilePath))
+	if err != nil || string(inboxContent) != "hello world" {
+		t.Fatalf("inbox attachment file missing or wrong content (err=%v)", err)
+	}
+
+	// 删除收件人附件不能影响 Sent 副本，配额也只回退收件人。
+	if err := stores.PurgeMessages(h.storage, bob.ID, []db.Message{inbox[0]}); err != nil {
+		t.Fatal(err)
+	}
+	bob, _ = stores.Users.GetByID(2)
+	if bob.UsedBytes != 0 {
+		t.Fatalf("recipient used_bytes after purge = %d, want 0", bob.UsedBytes)
+	}
+	if _, err := os.ReadFile(filepath.Join(attDir, sentAtts[0].FilePath)); err != nil {
+		t.Fatalf("sent attachment should survive inbox purge: %v", err)
+	}
+}
+
+func TestDoSendRejectsWhenRecipientQuotaInsufficient(t *testing.T) {
+	h, stores, _ := newSendTestHandler(t)
+	r := newSendTestRouter(h)
+
+	bob, err := stores.Users.GetByID(2)
+	if err != nil {
+		t.Fatal(err)
+	}
+	bob.QuotaBytes = 5 // 附件 11 字节，超过收件人配额
+	if err := stores.Users.Update(bob); err != nil {
+		t.Fatal(err)
+	}
+
+	w := httptest.NewRecorder()
+	r.ServeHTTP(w, newComposeRequest(t, "bob@example.com", map[string]string{"a.txt": "hello world"}))
+
+	if w.Code != http.StatusBadRequest {
+		t.Fatalf("status = %d, want 400", w.Code)
+	}
+	if !strings.Contains(w.Body.String(), `"code":"recipient_quota_exceeded"`) {
+		t.Fatalf("expected recipient quota error, body: %s", w.Body.String())
+	}
+	alice, _ := stores.Users.GetByID(1)
+	if alice.UsedBytes != 0 {
+		t.Fatalf("sender used_bytes = %d, want 0 after refund", alice.UsedBytes)
+	}
+	bob, _ = stores.Users.GetByID(2)
+	if bob.UsedBytes != 0 {
+		t.Fatalf("recipient used_bytes = %d, want 0", bob.UsedBytes)
+	}
+	if n, _ := stores.Mails.CountAll(); n != 0 {
+		t.Fatalf("messages = %d, want 0", n)
 	}
 }
 

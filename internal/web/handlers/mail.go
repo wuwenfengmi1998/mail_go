@@ -28,6 +28,74 @@ type pendingAttachment struct {
 	data        []byte
 }
 
+// attachmentQuotaLedger 记录一次写信流程中按用户预扣/实际落库的附件字节数。
+// 任何提前退出路径都通过 reconcile 退还「预扣 - 落库」的差额，避免配额泄漏。
+type attachmentQuotaLedger struct {
+	reserved map[uint]int64
+	stored   map[uint]int64
+}
+
+func newAttachmentQuotaLedger() *attachmentQuotaLedger {
+	return &attachmentQuotaLedger{
+		reserved: make(map[uint]int64),
+		stored:   make(map[uint]int64),
+	}
+}
+
+func (l *attachmentQuotaLedger) reserve(stores *store.Stores, userID uint, amount int64) (bool, error) {
+	if amount <= 0 {
+		return true, nil
+	}
+	ok, err := stores.Users.TryReserveQuota(userID, amount)
+	if err != nil || !ok {
+		return ok, err
+	}
+	l.reserved[userID] += amount
+	return true, nil
+}
+
+func (l *attachmentQuotaLedger) addStored(userID uint, amount int64) {
+	if amount > 0 {
+		l.stored[userID] += amount
+	}
+}
+
+func (l *attachmentQuotaLedger) reconcile(stores *store.Stores) {
+	for userID, reserved := range l.reserved {
+		if refund := reserved - l.stored[userID]; refund > 0 {
+			_ = stores.Users.UpdateUsedBytes(userID, -refund)
+		}
+	}
+}
+
+// saveMessageAttachments 为一封邮件保存附件文件与记录，返回实际落库字节数。
+// 每封邮件（收件箱副本 / Sent 副本）都保存独立文件：PurgeMessages 按消息
+// 删除文件并回退所属用户配额，共享路径会导致删除一方后另一方附件失效。
+func (h *MailHandler) saveMessageAttachments(messageID uint, attachments []pendingAttachment) int64 {
+	var stored int64
+	for _, att := range attachments {
+		relPath, err := h.storage.Save(att.filename, att.data)
+		if err != nil {
+			log.Printf("web: 保存附件失败 %q: %v", att.filename, err)
+			continue
+		}
+		record := &db.Attachment{
+			MessageID:   messageID,
+			FileName:    att.filename,
+			FilePath:    relPath,
+			ContentType: att.contentType,
+			FileSize:    int64(len(att.data)),
+		}
+		if err := h.stores.Attachments.Create(record); err != nil {
+			log.Printf("web: 创建附件记录失败 %q: %v", att.filename, err)
+			_ = h.storage.Delete(relPath)
+			continue
+		}
+		stored += record.FileSize
+	}
+	return stored
+}
+
 // base64LineWrap encodes data as base64 wrapped at 76 columns (RFC 2045).
 func base64LineWrap(data []byte) string {
 	enc := base64.StdEncoding.EncodeToString(data)
@@ -210,14 +278,9 @@ func (h *MailHandler) DoSend(c *gin.Context) {
 
 	form, multipartErr := c.MultipartForm()
 	attachments := make([]pendingAttachment, 0)
-	// 统一配额补偿：quotaReserved 为本次预扣总量，persistedBytes 为实际
-	// 落库的附件量；任何路径退出都退还预扣量中未落库的部分。
-	var quotaReserved, persistedBytes int64
-	defer func() {
-		if remaining := quotaReserved - persistedBytes; remaining > 0 {
-			_ = h.stores.Users.UpdateUsedBytes(userID, -remaining)
-		}
-	}()
+	var attachmentTotal int64
+	ledger := newAttachmentQuotaLedger()
+	defer ledger.reconcile(h.stores)
 
 	if multipartErr == nil {
 		files := form.File["attachments"]
@@ -226,7 +289,9 @@ func (h *MailHandler) DoSend(c *gin.Context) {
 			for _, file := range files {
 				totalNewSize += file.Size
 			}
-			reserved, err := h.stores.Users.TryReserveQuota(userID, totalNewSize)
+			// 先预扣发件人 Sent 副本的附件配额；实际读取量在下方按
+			// attachmentTotal 重新计算，未落库部分由 ledger 统一退还。
+			reserved, err := ledger.reserve(h.stores, userID, totalNewSize)
 			if err != nil {
 				failKey(c, http.StatusInternalServerError, "quota_check_failed", "配额检查失败，请稍后重试")
 				return
@@ -241,7 +306,6 @@ func (h *MailHandler) DoSend(c *gin.Context) {
 					"附件超出配额限制。已用 %s / 总配额 %s", formatBytes(usedBytes), formatBytes(quotaBytes))
 				return
 			}
-			quotaReserved = totalNewSize
 
 			for _, file := range files {
 				f, err := file.Open()
@@ -266,6 +330,9 @@ func (h *MailHandler) DoSend(c *gin.Context) {
 					data:        buf,
 				})
 			}
+			for _, att := range attachments {
+				attachmentTotal += int64(len(att.data))
+			}
 		}
 	}
 
@@ -283,6 +350,36 @@ func (h *MailHandler) DoSend(c *gin.Context) {
 			continue
 		}
 		localUsers = append(localUsers, user)
+	}
+
+	// 本地收件人的 INBOX 副本也会保存独立附件，必须按投递份数为其预扣
+	// 配额；与 SMTP 入站行为一致，任一收件人配额不足则整封拒绝。
+	if attachmentTotal > 0 && len(localUsers) > 0 {
+		copies := make(map[uint]int, len(localUsers))
+		userByID := make(map[uint]*db.User, len(localUsers))
+		for _, user := range localUsers {
+			copies[user.ID]++
+			if _, exists := userByID[user.ID]; !exists {
+				userByID[user.ID] = user
+			}
+		}
+		for uid, count := range copies {
+			need := attachmentTotal * int64(count)
+			ok, err := ledger.reserve(h.stores, uid, need)
+			if err != nil {
+				failKey(c, http.StatusInternalServerError, "quota_check_failed", "配额检查失败，请稍后重试")
+				return
+			}
+			if !ok {
+				recipient := ""
+				if user := userByID[uid]; user != nil {
+					recipient = user.Username + "@" + user.Domain.Name
+				}
+				failKey(c, http.StatusBadRequest, "recipient_quota_exceeded",
+					"收件人 %s 邮箱配额不足，无法投递附件", recipient)
+				return
+			}
+		}
 	}
 
 	// 本地投递：用发件域 DKIM 私钥现签并写入可信 Authentication-Results。
@@ -335,6 +432,10 @@ func (h *MailHandler) DoSend(c *gin.Context) {
 			failKey(c, http.StatusInternalServerError, "deliver_failed", "投递邮件失败: %v", createErr)
 			return
 		}
+		if len(attachments) > 0 {
+			stored := h.saveMessageAttachments(inboxMsg.ID, attachments)
+			ledger.addStored(rcptUser.ID, stored)
+		}
 		if h.pusher != nil {
 			h.pusher.PushNewMessage(rcptUser.Username+"@"+rcptUser.Domain.Name, inboxMsg)
 		}
@@ -360,22 +461,9 @@ func (h *MailHandler) DoSend(c *gin.Context) {
 		return
 	}
 
-	for _, att := range attachments {
-		relPath, err := h.storage.Save(att.filename, att.data)
-		if err != nil {
-			continue
-		}
-		attRecord := &db.Attachment{
-			MessageID:   msg.ID,
-			FileName:    att.filename,
-			FilePath:    relPath,
-			ContentType: att.contentType,
-			FileSize:    int64(len(att.data)),
-		}
-		if err := h.stores.Attachments.Create(attRecord); err != nil {
-			continue
-		}
-		persistedBytes += attRecord.FileSize
+	if len(attachments) > 0 {
+		stored := h.saveMessageAttachments(msg.ID, attachments)
+		ledger.addStored(userID, stored)
 	}
 
 	created(c, gin.H{"id": msg.ID, "message_id": messageID})
