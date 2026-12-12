@@ -2,13 +2,14 @@
 import { computed, ref, watch } from 'vue'
 import { useI18n } from 'vue-i18n'
 import { useRoute, useRouter } from 'vue-router'
-import { deleteMessage, emptyFolder, getMessages, restoreMessage } from '@/api/mail'
+import { deleteMessage, emptyFolder, getMessages, moveMessages, restoreMessage } from '@/api/mail'
 import type { MessageSummary } from '@/api/types'
 import ConfirmDialog from '@/components/common/ConfirmDialog.vue'
 import EmptyState from '@/components/common/EmptyState.vue'
 import PaginationBar from '@/components/common/PaginationBar.vue'
 import UserAvatar from '@/components/common/UserAvatar.vue'
 import MailLayout from '@/components/layout/MailLayout.vue'
+import FolderPickerDialog from '@/components/mail/FolderPickerDialog.vue'
 import { useFoldersStore } from '@/stores/folders'
 import { useSiteStore } from '@/stores/site'
 import { folderLabel, formatShortDate } from '@/utils/format'
@@ -35,11 +36,18 @@ const page = computed(() => {
   return Number.isFinite(value) && value > 0 ? value : 1
 })
 const isTrash = computed(() => folderName.value.toLowerCase() === 'trash')
+const isJunk = computed(() => folderName.value.toLowerCase() === 'junk')
+const isRestorable = computed(() => isTrash.value || isJunk.value)
+const canEmpty = computed(() => isTrash.value || isJunk.value)
 const isSentLike = computed(() => {
   const name = folderName.value.toLowerCase()
   return name === 'sent' || name === 'drafts'
 })
 const title = computed(() => folderLabel(t, folderName.value))
+const moveTargets = computed(() => {
+  const current = folderName.value.toLowerCase()
+  return folders.folders.filter((folder) => folder.name.toLowerCase() !== current)
+})
 
 const filtered = computed(() => {
   const query = filterText.value.trim().toLowerCase()
@@ -73,6 +81,11 @@ const dialog = ref<DialogState>({
   title: '',
   message: '',
 })
+
+const moveDialogOpen = ref(false)
+const moveTargetIds = ref<number[]>([])
+const moveBusy = ref(false)
+const moveError = ref('')
 
 async function load() {
   loading.value = true
@@ -181,6 +194,49 @@ function openRowDelete(message: MessageSummary) {
   }
 }
 
+function openMoveDialog(ids: number[]) {
+  if (!ids.length) {
+    return
+  }
+  moveTargetIds.value = ids
+  moveError.value = ''
+  moveDialogOpen.value = true
+}
+
+async function moveTo(target: string, ids: number[]) {
+  if (!ids.length) {
+    return
+  }
+  moveBusy.value = true
+  moveError.value = ''
+  try {
+    await moveMessages(ids, target)
+    moveDialogOpen.value = false
+    await load()
+    await folders.load(true)
+  } catch (err) {
+    const message = err instanceof Error ? err.message : t('common.network')
+    if (moveDialogOpen.value) {
+      moveError.value = message
+    } else {
+      error.value = message
+    }
+  } finally {
+    moveBusy.value = false
+  }
+}
+
+function confirmMove(target: string) {
+  void moveTo(target, moveTargetIds.value)
+}
+
+function markSelectedSpam() {
+  if (!selected.value.size) {
+    return
+  }
+  void moveTo('Junk', Array.from(selected.value))
+}
+
 async function confirmDialog() {
   busy.value = true
   error.value = ''
@@ -277,7 +333,24 @@ function displayAddress(message: MessageSummary): string {
           {{ isTrash ? t('mail.list.permanentDelete') : t('mail.list.delete') }}
         </button>
         <button
-          v-if="isTrash"
+          v-if="!isJunk"
+          type="button"
+          class="flex h-8 items-center rounded-full border border-line px-3 text-xs text-content-2 transition-colors hover:border-primary hover:text-primary disabled:cursor-not-allowed disabled:opacity-50"
+          :disabled="!selectedCount || moveBusy"
+          @click="markSelectedSpam"
+        >
+          {{ t('mail.list.markSpam') }}
+        </button>
+        <button
+          type="button"
+          class="flex h-8 items-center rounded-full border border-line px-3 text-xs text-content-2 transition-colors hover:border-primary hover:text-primary disabled:cursor-not-allowed disabled:opacity-50"
+          :disabled="!selectedCount || moveBusy"
+          @click="openMoveDialog(Array.from(selected))"
+        >
+          {{ t('mail.list.move') }}
+        </button>
+        <button
+          v-if="canEmpty"
           type="button"
           class="flex h-8 items-center rounded-full border border-line px-3 text-xs text-content-2 transition-colors hover:border-red-400 hover:text-red-500"
           @click="openEmptyFolder"
@@ -307,7 +380,7 @@ function displayAddress(message: MessageSummary): string {
       <EmptyState
         v-else-if="!filtered.length"
         class="flex-1"
-        :icon="isTrash ? '🗑' : '📭'"
+        :icon="isTrash ? '🗑' : isJunk ? '🚫' : '📭'"
         :text="t('folders.noMessages')"
       />
 
@@ -366,15 +439,27 @@ function displayAddress(message: MessageSummary): string {
             </div>
           </div>
           <button
-            v-if="isTrash"
+            v-if="isRestorable"
             type="button"
             class="hidden h-8 w-8 shrink-0 place-items-center rounded-full text-content-3 transition-colors hover:bg-page hover:text-primary sm:grid"
-            :title="t('mail.list.restore')"
+            :title="isTrash ? t('mail.list.restore') : t('mail.list.notSpam')"
             @click.stop="restoreRow(message)"
           >
             <svg class="h-4 w-4" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round">
               <polyline points="1 4 1 10 7 10" />
               <path d="M3.51 15a9 9 0 1 0 2.13-9.36L1 10" />
+            </svg>
+          </button>
+          <button
+            type="button"
+            class="hidden h-8 w-8 shrink-0 place-items-center rounded-full text-content-3 transition-colors hover:bg-page hover:text-primary sm:grid"
+            :title="t('mail.list.move')"
+            @click.stop="openMoveDialog([message.id])"
+          >
+            <svg class="h-4 w-4" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round">
+              <path d="M22 19a2 2 0 0 1-2 2H4a2 2 0 0 1-2-2V5a2 2 0 0 1 2-2h5l2 3h9a2 2 0 0 1 2 2z" />
+              <polyline points="12 11 15 14 12 17" />
+              <line x1="8" y1="14" x2="15" y2="14" />
             </svg>
           </button>
           <button
@@ -403,6 +488,15 @@ function displayAddress(message: MessageSummary): string {
       :busy="busy"
       @confirm="confirmDialog"
       @cancel="dialog.open = false"
+    />
+
+    <FolderPickerDialog
+      :open="moveDialogOpen"
+      :folders="moveTargets"
+      :busy="moveBusy"
+      :error="moveError"
+      @select="confirmMove"
+      @close="moveDialogOpen = false"
     />
   </MailLayout>
 </template>

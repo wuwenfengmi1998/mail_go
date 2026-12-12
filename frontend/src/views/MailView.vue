@@ -145,14 +145,14 @@ function resizeFrame() {
         >
           {{ t('mail.view.reply') }}
         </button>
-        <template v-if="message?.folder === 'Trash'">
+        <template v-if="message?.folder === 'Trash' || message?.folder === 'Junk'">
           <button
             type="button"
             class="flex h-8 items-center rounded-full border border-line px-3 text-xs text-content-2 transition-colors hover:border-primary hover:text-primary"
             :disabled="busy"
             @click="restore"
           >
-            {{ t('mail.view.restore') }}
+            {{ message?.folder === 'Trash' ? t('mail.view.restore') : t('mail.view.notSpam') }}
           </button>
         </template>
         <button

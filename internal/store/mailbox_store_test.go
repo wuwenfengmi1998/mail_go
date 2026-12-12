@@ -38,17 +38,20 @@ func TestMailboxEnsureSystem(t *testing.T) {
 	if err != nil {
 		t.Fatalf("List: %v", err)
 	}
-	if len(mbs) != 4 {
-		t.Fatalf("len(List) = %d, want 4", len(mbs))
+	if len(mbs) != 5 {
+		t.Fatalf("len(List) = %d, want 5", len(mbs))
 	}
-	want := []string{"INBOX", "Sent", "Drafts", "Trash"}
+	want := []string{"INBOX", "Sent", "Drafts", "Junk", "Trash"}
 	for i, name := range want {
 		if mbs[i].Name != name {
 			t.Fatalf("List[%d] = %q, want %q", i, mbs[i].Name, name)
 		}
 	}
-	if mbs[3].SpecialUse != "Trash" {
-		t.Fatalf("Trash SpecialUse = %q, want Trash", mbs[3].SpecialUse)
+	if mbs[3].SpecialUse != "Junk" {
+		t.Fatalf("Junk SpecialUse = %q, want Junk", mbs[3].SpecialUse)
+	}
+	if mbs[4].SpecialUse != "Trash" {
+		t.Fatalf("Trash SpecialUse = %q, want Trash", mbs[4].SpecialUse)
 	}
 }
 
@@ -67,7 +70,7 @@ func TestMailboxCustomFolderLifecycle(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	if len(mbs) != 5 || mbs[4].Name != "工作" {
+	if len(mbs) != 6 || mbs[5].Name != "工作" {
 		t.Fatalf("custom folder not last: %+v", mbs)
 	}
 
@@ -88,6 +91,35 @@ func TestMailboxCustomFolderLifecycle(t *testing.T) {
 	}
 	if _, err := s.GetByName(1, "工作"); err == nil {
 		t.Fatal("mailbox should be gone after Delete")
+	}
+}
+
+// TestMailboxDeleteAndMoveMessages 验证删除非空文件夹时邮件先迁入 Trash。
+func TestMailboxDeleteAndMoveMessages(t *testing.T) {
+	s, gdb := newMailboxTestStore(t)
+	if err := s.EnsureSystem(1); err != nil {
+		t.Fatal(err)
+	}
+	if err := s.Create(&db.Mailbox{UserID: 1, Name: "工作", IsSubscribed: true}); err != nil {
+		t.Fatal(err)
+	}
+	msg := &db.Message{UserID: 1, Folder: "工作", FromAddr: "a@b", Subject: "s"}
+	if err := gdb.Create(msg).Error; err != nil {
+		t.Fatal(err)
+	}
+	if err := s.DeleteAndMoveMessages(1, "工作", "Trash"); err != nil {
+		t.Fatalf("DeleteAndMoveMessages: %v", err)
+	}
+
+	var moved db.Message
+	if err := gdb.First(&moved, msg.ID).Error; err != nil {
+		t.Fatal(err)
+	}
+	if moved.Folder != "Trash" {
+		t.Fatalf("moved msg folder = %q, want Trash", moved.Folder)
+	}
+	if _, err := s.GetByName(1, "工作"); err == nil {
+		t.Fatal("mailbox should be gone after DeleteAndMoveMessages")
 	}
 }
 

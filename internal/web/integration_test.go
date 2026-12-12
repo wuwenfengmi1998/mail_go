@@ -10,6 +10,7 @@ import (
 	"net/http"
 	"net/http/cookiejar"
 	"net/http/httptest"
+	"net/url"
 	"strconv"
 	"strings"
 	"testing"
@@ -260,6 +261,84 @@ func TestForwardingRulesAPIRoute(t *testing.T) {
 	if resp.StatusCode != http.StatusOK || !strings.Contains(string(body), `"match_subject":"账单"`) ||
 		!strings.Contains(string(body), `"dest@remote.test"`) {
 		t.Fatalf("GET forwarding rules status=%d body=%s", resp.StatusCode, body)
+	}
+}
+
+// TestFolderCRUDAPIRoutes 验证文件夹增删改、Junk 系统文件夹与邮件移动
+// 接口在真实路由/认证中间件下可用。
+func TestFolderCRUDAPIRoutes(t *testing.T) {
+	ws, stores := newTestWebServer(t, "0123456789abcdef0123456789abcdef")
+	srv := httptest.NewServer(ws.Handler())
+	defer srv.Close()
+
+	client := loginClient(t, srv, "alice@example.com", "test-password-123")
+
+	// 系统文件夹包含 Junk
+	resp := apiRequest(t, client, http.MethodGet, srv.URL+"/api/folders", nil, "")
+	body, _ := io.ReadAll(resp.Body)
+	resp.Body.Close()
+	if resp.StatusCode != http.StatusOK || !strings.Contains(string(body), `"name":"Junk"`) {
+		t.Fatalf("GET folders status=%d body=%s", resp.StatusCode, body)
+	}
+
+	// 创建自定义文件夹
+	resp = apiRequest(t, client, http.MethodPost, srv.URL+"/api/folders",
+		strings.NewReader(`{"name":"工作"}`), "application/json")
+	body, _ = io.ReadAll(resp.Body)
+	resp.Body.Close()
+	if resp.StatusCode != http.StatusCreated {
+		t.Fatalf("create folder status=%d body=%s", resp.StatusCode, body)
+	}
+
+	user, err := stores.Users.GetByEmail("alice@example.com")
+	if err != nil {
+		t.Fatal(err)
+	}
+	msg := &db.Message{
+		UserID:   user.ID,
+		Folder:   "INBOX",
+		FromAddr: "sender@remote.test",
+		ToAddr:   "alice@example.com",
+		Subject:  "move me",
+		Date:     time.Now(),
+	}
+	if err := stores.Mails.Create(msg); err != nil {
+		t.Fatal(err)
+	}
+
+	// 批量移动接口
+	resp = apiRequest(t, client, http.MethodPut, srv.URL+"/api/messages/move",
+		strings.NewReader(`{"ids":[`+strconv.FormatUint(uint64(msg.ID), 10)+`],"folder":"工作"}`),
+		"application/json")
+	body, _ = io.ReadAll(resp.Body)
+	resp.Body.Close()
+	if resp.StatusCode != http.StatusOK {
+		t.Fatalf("move messages status=%d body=%s", resp.StatusCode, body)
+	}
+	if got, err := stores.Mails.GetByID(msg.ID); err != nil || got.Folder != "工作" {
+		t.Fatalf("moved msg folder = %v, want 工作", err)
+	}
+
+	// 重命名文件夹，邮件随迁
+	resp = apiRequest(t, client, http.MethodPut, srv.URL+"/api/folders/"+url.PathEscape("工作"),
+		strings.NewReader(`{"name":"项目"}`), "application/json")
+	body, _ = io.ReadAll(resp.Body)
+	resp.Body.Close()
+	if resp.StatusCode != http.StatusOK {
+		t.Fatalf("rename folder status=%d body=%s", resp.StatusCode, body)
+	}
+	if got, err := stores.Mails.GetByID(msg.ID); err != nil || got.Folder != "项目" {
+		t.Fatalf("renamed msg folder = %v, want 项目", err)
+	}
+
+	// 删除非空文件夹，邮件移入 Trash
+	resp = apiRequest(t, client, http.MethodDelete, srv.URL+"/api/folders/"+url.PathEscape("项目"), nil, "")
+	resp.Body.Close()
+	if resp.StatusCode != http.StatusNoContent {
+		t.Fatalf("delete folder status=%d", resp.StatusCode)
+	}
+	if got, err := stores.Mails.GetByID(msg.ID); err != nil || got.Folder != "Trash" {
+		t.Fatalf("deleted folder msg = %v, want Trash", err)
 	}
 }
 

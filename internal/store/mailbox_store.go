@@ -19,7 +19,7 @@ var (
 
 // MailboxStore defines the interface for mailbox (folder) operations.
 type MailboxStore interface {
-	// EnsureSystem 幂等创建用户的系统文件夹（INBOX/Sent/Drafts/Trash）。
+	// EnsureSystem 幂等创建用户的系统文件夹（INBOX/Sent/Drafts/Junk/Trash）。
 	EnsureSystem(userID uint) error
 	// List 返回用户全部文件夹：系统文件夹按规范顺序在前，
 	// 自定义文件夹按名称升序在后。
@@ -28,6 +28,9 @@ type MailboxStore interface {
 	Create(mb *db.Mailbox) error
 	// Delete 删除空的自定义文件夹（含对应的 mailbox_states 记录）。
 	Delete(userID uint, name string) error
+	// DeleteAndMoveMessages 把文件夹内全部邮件移动到 dest 后删除该文件夹
+	// 及其 mailbox_states 记录（Web 删除非空自定义文件夹用）。
+	DeleteAndMoveMessages(userID uint, name, dest string) error
 	// Rename 重命名文件夹并同步迁移其邮件与 mailbox_states 记录。
 	Rename(userID uint, oldName, newName string) error
 	SetSubscribed(userID uint, name string, subscribed bool) error
@@ -131,6 +134,24 @@ func (s *mailboxStoreGorm) Delete(userID uint, name string) error {
 		}
 		if count > 0 {
 			return ErrMailboxNotEmpty
+		}
+		if err := tx.Where("user_id = ? AND name = ?", userID, name).
+			Delete(&db.Mailbox{}).Error; err != nil {
+			return err
+		}
+		return tx.Where("user_id = ? AND folder = ?", userID, name).
+			Delete(&db.MailboxState{}).Error
+	})
+}
+
+// DeleteAndMoveMessages 先把文件夹内全部邮件迁移到 dest，再删除文件夹。
+// 迁移与删除在同一事务内完成，避免留下指向已删除文件夹的邮件。
+func (s *mailboxStoreGorm) DeleteAndMoveMessages(userID uint, name, dest string) error {
+	return s.db.Transaction(func(tx *gorm.DB) error {
+		if err := tx.Model(&db.Message{}).
+			Where("user_id = ? AND folder = ?", userID, name).
+			Update("folder", dest).Error; err != nil {
+			return err
 		}
 		if err := tx.Where("user_id = ? AND name = ?", userID, name).
 			Delete(&db.Mailbox{}).Error; err != nil {

@@ -5,6 +5,31 @@ export function getFolders(): Promise<{ items: Folder[] }> {
   return request<{ items: Folder[] }>('/folders')
 }
 
+export function createFolder(name: string): Promise<{ name: string }> {
+  return request<{ name: string }>('/folders', {
+    method: 'POST',
+    body: JSON.stringify({ name }),
+  })
+}
+
+export function renameFolder(name: string, newName: string): Promise<{ name: string }> {
+  return request<{ name: string }>(`/folders/${encodeURIComponent(name)}`, {
+    method: 'PUT',
+    body: JSON.stringify({ name: newName }),
+  })
+}
+
+export function deleteFolder(name: string): Promise<void> {
+  return request<void>(`/folders/${encodeURIComponent(name)}`, { method: 'DELETE' })
+}
+
+export function moveMessages(ids: number[], folder: string): Promise<{ moved: number }> {
+  return request<{ moved: number }>('/messages/move', {
+    method: 'PUT',
+    body: JSON.stringify({ ids, folder }),
+  })
+}
+
 export function getMessages(
   folder: string,
   page = 1,

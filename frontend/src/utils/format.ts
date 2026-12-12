@@ -130,6 +130,8 @@ export function folderLabel(t: Translator, name: string): string {
       return t('folders.sent')
     case 'DRAFTS':
       return t('folders.drafts')
+    case 'JUNK':
+      return t('folders.junk')
     case 'TRASH':
       return t('folders.trash')
     default:

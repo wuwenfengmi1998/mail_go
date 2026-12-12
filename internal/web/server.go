@@ -212,9 +212,13 @@ func (ws *WebServer) registerRoutes() {
 		authed.PUT("/me/auto-reply-rules", autoReplyHandler.Replace)
 
 		authed.GET("/folders", mailHandler.Folders)
+		authed.POST("/folders", mailHandler.CreateFolder)
+		authed.PUT("/folders/:name", mailHandler.RenameFolder)
+		authed.DELETE("/folders/:name", mailHandler.DeleteFolder)
 		authed.GET("/recipients", mailHandler.Recipients)
 		authed.GET("/folders/:name/messages", mailHandler.Folder)
 		authed.POST("/folders/:name/empty", mailHandler.EmptyFolder)
+		authed.PUT("/messages/move", mailHandler.MoveMessages)
 		authed.GET("/messages/:id", mailHandler.View)
 		authed.DELETE("/messages/:id", mailHandler.Delete)
 		authed.POST("/messages/:id/restore", mailHandler.Restore)

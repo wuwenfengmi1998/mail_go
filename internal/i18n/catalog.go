@@ -8,10 +8,11 @@ var en = map[string]string{
 	"下午": "PM",
 
 	// ---------- 系统文件夹名（folderLabel） ----------
-	"收件箱": "Inbox",
-	"已发送": "Sent",
-	"草稿箱": "Drafts",
-	"已删除": "Trash",
+	"收件箱":  "Inbox",
+	"已发送":  "Sent",
+	"草稿箱":  "Drafts",
+	"垃圾邮件": "Junk",
+	"已删除":  "Trash",
 
 	// ---------- 顶栏 / 侧栏（base.html） ----------
 	"邮箱":             "Mail",
@@ -335,6 +336,15 @@ var en = map[string]string{
 	"删除失败":                    "Delete failed",
 	"恢复失败":                    "Restore failed",
 	"清空文件夹失败: %v":             "Failed to empty folder: %v",
+	"请求无效":                    "Invalid request",
+	"文件夹名称无效":                 "Invalid folder name",
+	"文件夹已存在":                  "Folder already exists",
+	"系统文件夹不能删除或重命名":           "System folders cannot be deleted or renamed",
+	"文件夹不为空，无法删除":             "Folder is not empty and cannot be deleted",
+	"创建文件夹失败":                 "Failed to create folder",
+	"重命名文件夹失败":                "Failed to rename folder",
+	"删除文件夹失败":                 "Failed to delete folder",
+	"移动邮件失败":                  "Failed to move messages",
 
 	// ---------- 邮件转发规则（forwarding.go） ----------
 	"加载转发规则失败: %v":           "Failed to load forwarding rules: %v",
@@ -411,10 +421,11 @@ var ja = map[string]string{
 	"下午": "午後",
 
 	// ---------- 系统文件夹名（folderLabel） ----------
-	"收件箱": "受信トレイ",
-	"已发送": "送信済み",
-	"草稿箱": "下書き",
-	"已删除": "ゴミ箱",
+	"收件箱":  "受信トレイ",
+	"已发送":  "送信済み",
+	"草稿箱":  "下書き",
+	"垃圾邮件": "迷惑メール",
+	"已删除":  "ゴミ箱",
 
 	// ---------- 顶栏 / 侧栏（base.html） ----------
 	"邮箱":             "メール",
@@ -738,6 +749,15 @@ var ja = map[string]string{
 	"删除失败":                    "削除に失敗しました",
 	"恢复失败":                    "復元に失敗しました",
 	"清空文件夹失败: %v":             "フォルダを空にできませんでした: %v",
+	"请求无效":                    "リクエストが無効です",
+	"文件夹名称无效":                 "フォルダ名が無効です",
+	"文件夹已存在":                  "フォルダは既に存在します",
+	"系统文件夹不能删除或重命名":           "システムフォルダは削除または名前変更できません",
+	"文件夹不为空，无法删除":             "フォルダが空ではないため削除できません",
+	"创建文件夹失败":                 "フォルダの作成に失敗しました",
+	"重命名文件夹失败":                "フォルダの名前変更に失敗しました",
+	"删除文件夹失败":                 "フォルダの削除に失敗しました",
+	"移动邮件失败":                  "メールの移動に失敗しました",
 
 	// ---------- メール転送ルール（forwarding.go） ----------
 	"加载转发规则失败: %v":           "転送ルールの読み込みに失敗しました: %v",

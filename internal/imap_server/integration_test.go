@@ -410,7 +410,7 @@ func TestUidMoveFlow(t *testing.T) {
 }
 
 // TestListDataDriven 验证文件夹目录由 mailboxes 表驱动：LIST 返回
-// 4 个系统文件夹 + CREATE 的自定义文件夹，且带正确的 SPECIAL-USE 属性；
+// 5 个系统文件夹 + CREATE 的自定义文件夹，且带正确的 SPECIAL-USE 属性；
 // DELETE 非空/系统文件夹被拒绝，LSUB 按订阅过滤。
 func TestListDataDriven(t *testing.T) {
 	stores, addr := startIntegrationServer(t)
@@ -433,7 +433,7 @@ func TestListDataDriven(t *testing.T) {
 	for _, d := range datas {
 		byName[d.Mailbox] = d
 	}
-	for _, want := range []string{"INBOX", "Sent", "Drafts", "Trash"} {
+	for _, want := range []string{"INBOX", "Sent", "Drafts", "Junk", "Trash"} {
 		if _, ok := byName[want]; !ok {
 			t.Fatalf("LIST 缺少 %s", want)
 		}
@@ -443,6 +443,9 @@ func TestListDataDriven(t *testing.T) {
 	}
 	if !containsAttr(byName["Sent"].Attrs, imap.MailboxAttrSent) {
 		t.Fatalf("Sent attrs = %v, want \\Sent", byName["Sent"].Attrs)
+	}
+	if !containsAttr(byName["Junk"].Attrs, imap.MailboxAttrJunk) {
+		t.Fatalf("Junk attrs = %v, want \\Junk", byName["Junk"].Attrs)
 	}
 
 	// CREATE 自定义文件夹 → LIST 立即可见

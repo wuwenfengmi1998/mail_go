@@ -10,7 +10,7 @@ import { useSiteStore } from '@/stores/site'
 import { folderLabel, formatDateTime } from '@/utils/format'
 
 const PAGE_SIZE = 20
-const folderOptions = ['', 'INBOX', 'Sent', 'Drafts', 'Trash']
+const folderOptions = ['', 'INBOX', 'Sent', 'Drafts', 'Junk', 'Trash']
 
 const { t, locale } = useI18n()
 const router = useRouter()

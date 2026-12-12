@@ -49,6 +49,10 @@ func newMailTestRouter(h *MailHandler) *gin.Engine {
 	})
 	r.DELETE("/api/messages/:id", h.Delete)
 	r.POST("/api/messages/:id/restore", h.Restore)
+	r.PUT("/api/messages/move", h.MoveMessages)
+	r.POST("/api/folders", h.CreateFolder)
+	r.PUT("/api/folders/:name", h.RenameFolder)
+	r.DELETE("/api/folders/:name", h.DeleteFolder)
 	r.POST("/api/folders/:name/empty", h.EmptyFolder)
 	r.GET("/api/folders/:name/messages", h.Folder)
 	return r

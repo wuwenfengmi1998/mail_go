@@ -199,6 +199,7 @@ var SystemMailboxes = []SystemMailbox{
 	{Name: "INBOX", SpecialUse: ""},
 	{Name: "Sent", SpecialUse: "Sent"},
 	{Name: "Drafts", SpecialUse: "Drafts"},
+	{Name: "Junk", SpecialUse: "Junk"},
 	{Name: "Trash", SpecialUse: "Trash"},
 }
 

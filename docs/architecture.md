@@ -226,7 +226,7 @@ classDiagram
 | UserID | uint | 所属用户外键 |
 | User | User | 所属用户 |
 | MessageID | string | RFC 2822 Message-ID |
-| Folder | string | 文件夹：INBOX / Sent / Drafts / Trash |
+| Folder | string | 文件夹：INBOX / Sent / Drafts / Junk / Trash |
 | FromAddr | string | 发件人地址 |
 | ToAddr | string | 收件人地址（逗号分隔） |
 | CcAddr | string | 抄送地址（逗号分隔） |
@@ -671,9 +671,10 @@ require (
 | 内部名称 | IMAP 映射 | 说明 |
 |----------|----------|------|
 | INBOX | INBOX | 收件箱 |
-| Sent | Sent Messages | 发件箱 |
-| Drafts | Drafts | 草稿箱 |
-| Trash | Trash | 废纸篓 |
+| Sent | Sent（\Sent） | 发件箱 |
+| Drafts | Drafts（\Drafts） | 草稿箱 |
+| Junk | Junk（\Junk） | 垃圾邮件 |
+| Trash | Trash（\Trash） | 废纸篓 |
 
 ### 8.6 附件存储路径
 

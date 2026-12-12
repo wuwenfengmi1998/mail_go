@@ -1,6 +1,11 @@
 import { computed, ref } from 'vue'
 import { defineStore } from 'pinia'
-import { getFolders } from '@/api/mail'
+import {
+  createFolder as apiCreateFolder,
+  deleteFolder as apiDeleteFolder,
+  getFolders,
+  renameFolder as apiRenameFolder,
+} from '@/api/mail'
 import type { Folder } from '@/api/types'
 
 export const useFoldersStore = defineStore('folders', () => {
@@ -28,10 +33,25 @@ export const useFoldersStore = defineStore('folders', () => {
     }
   }
 
+  async function create(name: string) {
+    await apiCreateFolder(name)
+    await load(true)
+  }
+
+  async function rename(name: string, newName: string) {
+    await apiRenameFolder(name, newName)
+    await load(true)
+  }
+
+  async function remove(name: string) {
+    await apiDeleteFolder(name)
+    await load(true)
+  }
+
   function reset() {
     folders.value = []
     loaded.value = false
   }
 
-  return { folders, loading, loaded, inboxUnread, load, reset }
+  return { folders, loading, loaded, inboxUnread, load, create, rename, remove, reset }
 })

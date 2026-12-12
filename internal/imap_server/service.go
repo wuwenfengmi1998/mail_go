@@ -7,6 +7,7 @@ package imap_server
 import (
 	"log"
 	"strings"
+	"unicode/utf8"
 
 	"mail_go/internal/db"
 	"mail_go/internal/store"
@@ -177,8 +178,9 @@ func (s *MailboxService) Status(userID uint, name string, options *imap.StatusOp
 }
 
 // validateMailboxName 校验自定义文件夹名（IMAP CREATE/RENAME 用）。
+// 长度按字符数计算，避免中文文件夹名因 UTF-8 字节数被误判超长。
 func validateMailboxName(name string) error {
-	if name == "" || len(name) > 64 {
+	if name == "" || utf8.RuneCountInString(name) > 64 {
 		return store.ErrMailboxInvalid
 	}
 	if strings.Contains(name, "/") || name == "." || name == ".." {
@@ -198,7 +200,9 @@ func (s *MailboxService) Create(userID uint, name string) error {
 	if err := validateMailboxName(name); err != nil {
 		return err
 	}
-	if strings.EqualFold(name, "INBOX") {
+	// 系统文件夹名大小写不敏感：否则 "sent"/"trash" 会作为自定义文件夹
+	// 出现在侧边栏，与系统文件夹的图标和语义冲突。
+	if isSystemMailboxNameFold(name) {
 		return store.ErrMailboxExists
 	}
 	if err := s.stores.Mailboxes.EnsureSystem(userID); err != nil {
@@ -226,6 +230,19 @@ func (s *MailboxService) Delete(userID uint, name string) error {
 	return s.stores.Mailboxes.Delete(userID, name)
 }
 
+// DeleteAndMoveToTrash 删除自定义文件夹，其中的邮件先移入 Trash。
+// Web 端使用；IMAP DELETE 仍保持「仅允许删除空文件夹」的语义。
+func (s *MailboxService) DeleteAndMoveToTrash(userID uint, name string) error {
+	name, ok := s.Canonical(userID, name)
+	if !ok {
+		return store.ErrMailboxNotFound
+	}
+	if isSystemMailboxName(name) {
+		return store.ErrMailboxSystem
+	}
+	return s.stores.Mailboxes.DeleteAndMoveMessages(userID, name, "Trash")
+}
+
 // Rename 重命名自定义文件夹（系统文件夹拒绝）。
 func (s *MailboxService) Rename(userID uint, oldName, newName string) error {
 	oldName, ok := s.Canonical(userID, oldName)
@@ -239,7 +256,7 @@ func (s *MailboxService) Rename(userID uint, oldName, newName string) error {
 	if err := validateMailboxName(newName); err != nil {
 		return err
 	}
-	if strings.EqualFold(newName, "INBOX") || isSystemMailboxName(newName) {
+	if isSystemMailboxNameFold(newName) {
 		return store.ErrMailboxInvalid
 	}
 	if _, err := s.stores.Mailboxes.GetByName(userID, newName); err == nil {
@@ -320,6 +337,16 @@ func isSystemMailboxName(name string) bool {
 	return false
 }
 
+// isSystemMailboxNameFold 大小写不敏感地判断系统文件夹名（用户输入校验用）。
+func isSystemMailboxNameFold(name string) bool {
+	for _, def := range db.SystemMailboxes {
+		if strings.EqualFold(def.Name, name) {
+			return true
+		}
+	}
+	return false
+}
+
 // mailboxAttrs 把 SpecialUse 映射为 RFC 6154 的 IMAP 属性。
 func mailboxAttrs(mb db.Mailbox) []imap.MailboxAttr {
 	switch mb.SpecialUse {
@@ -327,6 +354,8 @@ func mailboxAttrs(mb db.Mailbox) []imap.MailboxAttr {
 		return []imap.MailboxAttr{imap.MailboxAttrSent}
 	case "Drafts":
 		return []imap.MailboxAttr{imap.MailboxAttrDrafts}
+	case "Junk":
+		return []imap.MailboxAttr{imap.MailboxAttrJunk}
 	case "Trash":
 		return []imap.MailboxAttr{imap.MailboxAttrTrash}
 	default:

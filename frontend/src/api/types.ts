@@ -120,6 +120,7 @@ export interface AdminDashboard {
   inbox_count: number
   sent_count: number
   drafts_count: number
+  junk_count: number
   trash_count: number
   total_size: number
   inbox_size: number

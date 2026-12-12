@@ -70,6 +70,11 @@ function label(name: string): string {
                   <td class="py-2">—</td>
                 </tr>
                 <tr>
+                  <td class="py-2 pr-4">{{ label('Junk') }} (Junk)</td>
+                  <td class="py-2 pr-4">{{ data.junk_count }}</td>
+                  <td class="py-2">—</td>
+                </tr>
+                <tr>
                   <td class="py-2 pr-4">{{ label('Trash') }} (Trash)</td>
                   <td class="py-2 pr-4">{{ data.trash_count }}</td>
                   <td class="py-2">—</td>

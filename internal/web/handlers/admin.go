@@ -157,6 +157,7 @@ func (h *AdminHandler) Dashboard(c *gin.Context) {
 	inboxCount, _ := h.stores.Mails.CountByFolder("INBOX")
 	sentCount, _ := h.stores.Mails.CountByFolder("Sent")
 	draftsCount, _ := h.stores.Mails.CountByFolder("Drafts")
+	junkCount, _ := h.stores.Mails.CountByFolder("Junk")
 	trashCount, _ := h.stores.Mails.CountByFolder("Trash")
 
 	totalSize, _ := h.stores.Mails.TotalSize()
@@ -186,6 +187,7 @@ func (h *AdminHandler) Dashboard(c *gin.Context) {
 		"inbox_count":    inboxCount,
 		"sent_count":     sentCount,
 		"drafts_count":   draftsCount,
+		"junk_count":     junkCount,
 		"trash_count":    trashCount,
 		"total_size":     totalSize,
 		"inbox_size":     inboxSize,

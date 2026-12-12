@@ -2,6 +2,7 @@ package handlers
 
 import (
 	"encoding/base64"
+	"errors"
 	"fmt"
 	"io"
 	"log"
@@ -153,6 +154,17 @@ type folderDTO struct {
 	Unseen     int64  `json:"unseen"`
 }
 
+// folderInput 是文件夹创建/重命名的请求体。
+type folderInput struct {
+	Name string `json:"name"`
+}
+
+// moveMessagesInput 是批量移动邮件的请求体。
+type moveMessagesInput struct {
+	IDs    []uint `json:"ids"`
+	Folder string `json:"folder"`
+}
+
 // recipientDTO 是写信收件人补全建议。
 type recipientDTO struct {
 	Name  string `json:"name"`
@@ -217,6 +229,25 @@ func (h *MailHandler) purgeMessages(userID uint, msgs []db.Message) {
 	}
 }
 
+// failMailboxError 把邮箱服务层错误映射为统一的 HTTP 响应。
+func failMailboxError(c *gin.Context, err error, fallbackCode, fallbackKey string) {
+	switch {
+	case errors.Is(err, store.ErrMailboxInvalid):
+		failKey(c, http.StatusBadRequest, "invalid_folder_name", "文件夹名称无效")
+	case errors.Is(err, store.ErrMailboxExists):
+		failKey(c, http.StatusConflict, "folder_exists", "文件夹已存在")
+	case errors.Is(err, store.ErrMailboxNotFound):
+		failKey(c, http.StatusNotFound, "folder_not_found", "邮箱不存在")
+	case errors.Is(err, store.ErrMailboxSystem):
+		failKey(c, http.StatusForbidden, "folder_system", "系统文件夹不能删除或重命名")
+	case errors.Is(err, store.ErrMailboxNotEmpty):
+		failKey(c, http.StatusConflict, "folder_not_empty", "文件夹不为空，无法删除")
+	default:
+		log.Printf("web: 文件夹操作失败: %v", err)
+		failKey(c, http.StatusInternalServerError, fallbackCode, fallbackKey)
+	}
+}
+
 // Folders 返回当前用户的文件夹及未读统计。
 func (h *MailHandler) Folders(c *gin.Context) {
 	userID := c.GetUint("userID")
@@ -232,6 +263,74 @@ func (h *MailHandler) Folders(c *gin.Context) {
 		})
 	}
 	ok(c, gin.H{"items": items})
+}
+
+// CreateFolder 创建自定义文件夹。
+func (h *MailHandler) CreateFolder(c *gin.Context) {
+	userID := c.GetUint("userID")
+	var input folderInput
+	if err := c.ShouldBindJSON(&input); err != nil {
+		failKey(c, http.StatusBadRequest, "invalid_request", "请求无效")
+		return
+	}
+	name := strings.TrimSpace(input.Name)
+	if err := h.svc.Create(userID, name); err != nil {
+		failMailboxError(c, err, "create_folder_failed", "创建文件夹失败")
+		return
+	}
+	created(c, gin.H{"name": name})
+}
+
+// RenameFolder 重命名自定义文件夹（其中的邮件随文件夹迁移）。
+func (h *MailHandler) RenameFolder(c *gin.Context) {
+	userID := c.GetUint("userID")
+	var input folderInput
+	if err := c.ShouldBindJSON(&input); err != nil {
+		failKey(c, http.StatusBadRequest, "invalid_request", "请求无效")
+		return
+	}
+	newName := strings.TrimSpace(input.Name)
+	if err := h.svc.Rename(userID, c.Param("name"), newName); err != nil {
+		failMailboxError(c, err, "rename_folder_failed", "重命名文件夹失败")
+		return
+	}
+	ok(c, gin.H{"name": newName})
+}
+
+// DeleteFolder 删除自定义文件夹：其中的邮件先移入 Trash 再删除文件夹。
+// 系统文件夹拒绝删除。IMAP DELETE 仍保持仅允许空文件夹的语义。
+func (h *MailHandler) DeleteFolder(c *gin.Context) {
+	userID := c.GetUint("userID")
+	name, valid := h.svc.Canonical(userID, c.Param("name"))
+	if !valid {
+		failKey(c, http.StatusNotFound, "folder_not_found", "邮箱不存在")
+		return
+	}
+
+	// 记录删除前的序号，用于向已选中该文件夹的 IMAP 会话推送 EXPUNGE。
+	messages, err := h.stores.Mails.ListAllByUserAndFolder(userID, name)
+	if err != nil {
+		failKey(c, http.StatusInternalServerError, "delete_folder_failed", "删除文件夹失败")
+		return
+	}
+
+	if err := h.svc.DeleteAndMoveToTrash(userID, name); err != nil {
+		failMailboxError(c, err, "delete_folder_failed", "删除文件夹失败")
+		return
+	}
+
+	if h.pusher != nil && len(messages) > 0 {
+		if email := userEmailOf(c); email != "" {
+			// 序号必须降序推送，避免前一次 EXPUNGE 使后续序号位移。
+			seqs := make([]uint32, 0, len(messages))
+			for i := len(messages) - 1; i >= 0; i-- {
+				seqs = append(seqs, uint32(i+1))
+			}
+			h.pusher.PushExpunged(email, name, seqs)
+			h.pusher.PushNewMessage(email, &db.Message{UserID: userID, Folder: "Trash"})
+		}
+	}
+	noContent(c)
 }
 
 // Recipients 返回写信收件人补全建议：当前用户的历史联系人、收到的发件人
@@ -860,6 +959,96 @@ var mimeTypes = map[string]string{
 	".csv":  "text/csv",
 }
 
+// MoveMessages 批量移动邮件到指定文件夹（Web 整理/标记垃圾邮件用）。
+// 目标文件夹必须是当前用户已有的文件夹；不属于当前用户的邮件整批拒绝。
+func (h *MailHandler) MoveMessages(c *gin.Context) {
+	userID := c.GetUint("userID")
+	var input moveMessagesInput
+	if err := c.ShouldBindJSON(&input); err != nil || len(input.IDs) == 0 {
+		failKey(c, http.StatusBadRequest, "invalid_request", "请求无效")
+		return
+	}
+
+	target, valid := h.svc.Canonical(userID, input.Folder)
+	if !valid {
+		failKey(c, http.StatusNotFound, "folder_not_found", "邮箱不存在")
+		return
+	}
+
+	seen := make(map[uint]bool, len(input.IDs))
+	msgs := make([]db.Message, 0, len(input.IDs))
+	for _, id := range input.IDs {
+		if id == 0 || seen[id] {
+			continue
+		}
+		seen[id] = true
+		msg, err := h.stores.Mails.GetByID(id)
+		if err != nil {
+			failKey(c, http.StatusNotFound, "message_not_found", "邮件不存在")
+			return
+		}
+		if msg.UserID != userID {
+			failKey(c, http.StatusForbidden, "forbidden", "禁止访问")
+			return
+		}
+		if msg.Folder == target {
+			continue
+		}
+		msgs = append(msgs, *msg)
+	}
+	if len(msgs) == 0 {
+		noContent(c)
+		return
+	}
+
+	// 移动前按来源文件夹记录序号，用于 IMAP EXPUNGE 推送。
+	byFolder := make(map[string][]uint)
+	for i := range msgs {
+		byFolder[msgs[i].Folder] = append(byFolder[msgs[i].Folder], msgs[i].ID)
+	}
+	seqsByFolder := make(map[string][]uint32, len(byFolder))
+	for folder, ids := range byFolder {
+		order, err := h.stores.Mails.ListAllByUserAndFolder(userID, folder)
+		if err != nil {
+			continue
+		}
+		positions := make(map[uint]int, len(order))
+		for i := range order {
+			positions[order[i].ID] = i + 1
+		}
+		seqs := make([]uint32, 0, len(ids))
+		for _, id := range ids {
+			if pos := positions[id]; pos > 0 {
+				seqs = append(seqs, uint32(pos))
+			}
+		}
+		// 降序推送：EXISTS 序号随 EXPUNGE 前移，升序会删除错误的邮件。
+		sort.Slice(seqs, func(i, j int) bool { return seqs[i] > seqs[j] })
+		seqsByFolder[folder] = seqs
+	}
+
+	ids := make([]uint, 0, len(msgs))
+	for i := range msgs {
+		ids = append(ids, msgs[i].ID)
+	}
+	if err := h.svc.Move(userID, ids, target); err != nil {
+		failMailboxError(c, err, "move_messages_failed", "移动邮件失败")
+		return
+	}
+
+	if h.pusher != nil {
+		if email := userEmailOf(c); email != "" {
+			for folder, seqs := range seqsByFolder {
+				if len(seqs) > 0 {
+					h.pusher.PushExpunged(email, folder, seqs)
+				}
+			}
+			h.pusher.PushNewMessage(email, &db.Message{UserID: userID, Folder: target})
+		}
+	}
+	ok(c, gin.H{"moved": len(msgs)})
+}
+
 // Delete 删除邮件（IMAP 语义）：非 Trash 文件夹 → 移入 Trash；
 // 已在 Trash → 彻底删除。
 func (h *MailHandler) Delete(c *gin.Context) {
@@ -899,7 +1088,7 @@ func (h *MailHandler) Delete(c *gin.Context) {
 	ok(c, gin.H{"action": "trashed"})
 }
 
-// Restore 把垃圾箱中的邮件恢复到收件箱。
+// Restore 把垃圾箱/垃圾邮件中的邮件恢复到收件箱。
 func (h *MailHandler) Restore(c *gin.Context) {
 	userID := c.GetUint("userID")
 	id, valid := parseIDParam(c)
@@ -912,12 +1101,13 @@ func (h *MailHandler) Restore(c *gin.Context) {
 		failKey(c, http.StatusForbidden, "forbidden", "禁止访问")
 		return
 	}
-	if message.Folder != "Trash" {
+	source := message.Folder
+	if source != "Trash" && source != "Junk" {
 		noContent(c)
 		return
 	}
 
-	seq := h.seqOfFolder(userID, "Trash", message.ID)
+	seq := h.seqOfFolder(userID, source, message.ID)
 	if err := h.svc.Move(userID, []uint{message.ID}, "INBOX"); err != nil {
 		log.Printf("web: 恢复邮件失败 msg=%d: %v", id, err)
 		failKey(c, http.StatusInternalServerError, "restore_failed", "恢复失败")
@@ -925,7 +1115,7 @@ func (h *MailHandler) Restore(c *gin.Context) {
 	}
 	if h.pusher != nil {
 		if email := userEmailOf(c); email != "" {
-			h.pusher.PushExpunged(email, "Trash", []uint32{seq})
+			h.pusher.PushExpunged(email, source, []uint32{seq})
 			h.pusher.PushNewMessage(email, &db.Message{UserID: userID, Folder: "INBOX"})
 		}
 	}
@@ -970,8 +1160,9 @@ func (h *MailHandler) EmptyFolder(c *gin.Context) {
 		failKey(c, http.StatusInternalServerError, "empty_folder_failed", "清空文件夹失败: %v", err)
 		return
 	}
+	// 降序推送：前一次 EXPUNGE 会让后续序号前移，升序会删错邮件。
 	seqs := make([]uint32, 0, len(messages))
-	for i := range messages {
+	for i := len(messages) - 1; i >= 0; i-- {
 		seqs = append(seqs, uint32(i+1))
 	}
 	h.purgeMessages(userID, messages)
