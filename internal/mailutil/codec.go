@@ -9,6 +9,11 @@ import (
 	"strings"
 	"unicode/utf8"
 
+	// 空白导入 go-message/charset：该包的 init 会设置 message.CharsetReader，
+	// 让 go-message 能解码非 UTF-8 正文（gb2312/gbk/gb18030/big5/iso-8859-x 等）。
+	// 缺少它时，charset 不是 utf-8/us-ascii 的邮件在 NextPart 阶段就报
+	// "unhandled charset" 并中断解析（主题 encoded-word 也会解不出来）。
+	_ "github.com/emersion/go-message/charset"
 	asgomail "github.com/emersion/go-message/mail"
 	"golang.org/x/text/encoding/htmlindex"
 )
