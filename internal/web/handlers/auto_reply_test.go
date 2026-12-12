@@ -184,6 +184,24 @@ func TestAutoReplyRulesValidation(t *testing.T) {
 	}
 }
 
+func TestAutoReplyRulesSameDayRangeIsActive(t *testing.T) {
+	r, _, _ := newAutoReplyTestHandler(t)
+	today := time.Now().In(time.UTC).Format("2006-01-02")
+	body := `{"rules":[{"match_subject":"today","text_content":"hello","permanent":false,"start_date":"` +
+		today + `","end_date":"` + today + `"}]}`
+	w := doAutoReplyJSON(t, r, http.MethodPut, body)
+	if w.Code != http.StatusOK {
+		t.Fatalf("PUT status = %d: %s", w.Code, w.Body.String())
+	}
+	var saved autoReplyResponse
+	if err := json.Unmarshal(w.Body.Bytes(), &saved); err != nil {
+		t.Fatalf("decode response: %v", err)
+	}
+	if len(saved.Items) != 1 || !saved.Items[0].Active || saved.Items[0].Expired || saved.Items[0].NotStarted {
+		t.Fatalf("same-day range should be active: %+v", saved.Items)
+	}
+}
+
 func TestAutoReplyRulesAreUserScoped(t *testing.T) {
 	r, stores, _ := newAutoReplyTestHandler(t)
 	if _, err := stores.AutoReplies.ReplaceForUser(2, []db.AutoReplyRule{

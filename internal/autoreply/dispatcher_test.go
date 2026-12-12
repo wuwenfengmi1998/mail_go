@@ -71,6 +71,25 @@ func incomingRaw(from, to, subject, messageID string) []byte {
 		"hello\r\n")
 }
 
+func TestRuleActiveSameDayRange(t *testing.T) {
+	start := time.Date(2026, 12, 13, 0, 0, 0, 0, time.UTC)
+	end := time.Date(2026, 12, 13, 23, 59, 59, 999999999, time.UTC)
+	rule := &db.AutoReplyRule{StartAt: &start, EndAt: &end}
+
+	if !ruleActive(rule, time.Date(2026, 12, 13, 0, 0, 0, 0, time.UTC)) {
+		t.Fatal("rule should be active at the start of the same-day range")
+	}
+	if !ruleActive(rule, time.Date(2026, 12, 13, 1, 23, 0, 0, time.UTC)) {
+		t.Fatal("rule should be active during the same-day range")
+	}
+	if !ruleActive(rule, time.Date(2026, 12, 13, 23, 59, 59, 0, time.UTC)) {
+		t.Fatal("rule should be active at the end of the same-day range")
+	}
+	if ruleActive(rule, time.Date(2026, 12, 14, 0, 0, 0, 0, time.UTC)) {
+		t.Fatal("rule should be inactive after the range")
+	}
+}
+
 func TestSelectActiveRulePriority(t *testing.T) {
 	now := time.Date(2026, 6, 1, 12, 0, 0, 0, time.UTC)
 	past := now.Add(-24 * time.Hour)

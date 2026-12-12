@@ -58,25 +58,6 @@ function newDraft(): DraftRule {
   }
 }
 
-function todayString(): string {
-  const now = new Date()
-  const month = `${now.getMonth() + 1}`.padStart(2, '0')
-  const day = `${now.getDate()}`.padStart(2, '0')
-  return `${now.getFullYear()}-${month}-${day}`
-}
-
-function applyStatus(rule: DraftRule): DraftRule {
-  if (rule.permanent) {
-    rule.expired = false
-    rule.notStarted = false
-    return rule
-  }
-  const today = todayString()
-  rule.expired = Boolean(rule.endDate) && rule.endDate < today
-  rule.notStarted = Boolean(rule.startDate) && rule.startDate > today
-  return rule
-}
-
 function toDraft(rule: AutoReplyRule): DraftRule {
   return {
     key: nextKey(),
@@ -88,6 +69,17 @@ function toDraft(rule: AutoReplyRule): DraftRule {
     endDate: rule.end_date,
     expired: rule.expired,
     notStarted: rule.not_started,
+  }
+}
+
+function toInput(rule: DraftRule): AutoReplyRuleInput {
+  return {
+    match_subject: rule.matchSubject.trim(),
+    text_content: rule.textContent,
+    html_content: rule.htmlContent,
+    permanent: rule.permanent,
+    start_date: rule.permanent ? '' : rule.startDate,
+    end_date: rule.permanent ? '' : rule.endDate,
   }
 }
 
@@ -106,7 +98,7 @@ async function loadRules() {
 onMounted(loadRules)
 
 function openAdd() {
-  if (rules.value.length >= maxRules) {
+  if (busy.value || rules.value.length >= maxRules) {
     return
   }
   editorIndex.value = null
@@ -117,7 +109,7 @@ function openAdd() {
 
 function openEdit(index: number) {
   const source = rules.value[index]
-  if (!source) {
+  if (!source || busy.value) {
     return
   }
   editorIndex.value = index
@@ -127,6 +119,9 @@ function openEdit(index: number) {
 }
 
 function closeEditor() {
+  if (busy.value) {
+    return
+  }
   editorOpen.value = false
   editorError.value = ''
 }
@@ -140,7 +135,16 @@ function htmlHasContent(value: string): boolean {
   return (container.textContent ?? '').replace(/\u00a0/g, ' ').trim() !== ''
 }
 
-function confirmEditor() {
+async function persistRules(next: DraftRule[]) {
+  if (next.length > maxRules) {
+    throw new Error(t('mail.settings.autoReplyTooManyRules', { max: maxRules }))
+  }
+  const response = await updateAutoReplyRules(next.map(toInput))
+  rules.value = response.items.map(toDraft)
+  notice.value = t('mail.settings.autoReplySaved')
+}
+
+async function confirmEditor() {
   editorError.value = ''
   const draft = editorDraft.value
   draft.matchSubject = draft.matchSubject.trim()
@@ -169,19 +173,40 @@ function confirmEditor() {
     draft.startDate = ''
     draft.endDate = ''
   }
-  applyStatus(draft)
 
-  if (editorIndex.value === null) {
-    rules.value.push(draft)
-  } else {
-    rules.value.splice(editorIndex.value, 1, draft)
+  const next = editorIndex.value === null
+    ? [...rules.value, draft]
+    : rules.value.map((rule, index) => (index === editorIndex.value ? draft : rule))
+
+  busy.value = true
+  error.value = ''
+  notice.value = ''
+  try {
+    await persistRules(next)
+    editorOpen.value = false
+  } catch (err) {
+    editorError.value =
+      err instanceof Error ? err.message : t('mail.settings.autoReplySaveFailed')
+  } finally {
+    busy.value = false
   }
-  editorOpen.value = false
 }
 
-function removeRule(index: number) {
-  rules.value.splice(index, 1)
+async function removeRule(index: number) {
+  if (busy.value) {
+    return
+  }
+  const next = rules.value.filter((_, itemIndex) => itemIndex !== index)
+  busy.value = true
+  error.value = ''
   notice.value = ''
+  try {
+    await persistRules(next)
+  } catch (err) {
+    error.value = err instanceof Error ? err.message : t('mail.settings.autoReplySaveFailed')
+  } finally {
+    busy.value = false
+  }
 }
 
 function validityLabel(rule: DraftRule): string {
@@ -202,35 +227,6 @@ function preview(rule: DraftRule): string {
   }
   return `${compact.slice(0, 120)}…`
 }
-
-async function saveRules() {
-  error.value = ''
-  notice.value = ''
-  if (rules.value.length > maxRules) {
-    error.value = t('mail.settings.autoReplyTooManyRules', { max: maxRules })
-    return
-  }
-
-  const payload: AutoReplyRuleInput[] = rules.value.map((rule) => ({
-    match_subject: rule.matchSubject.trim(),
-    text_content: rule.textContent,
-    html_content: rule.htmlContent,
-    permanent: rule.permanent,
-    start_date: rule.permanent ? '' : rule.startDate,
-    end_date: rule.permanent ? '' : rule.endDate,
-  }))
-
-  busy.value = true
-  try {
-    const response = await updateAutoReplyRules(payload)
-    rules.value = response.items.map(toDraft)
-    notice.value = t('mail.settings.autoReplySaved')
-  } catch (err) {
-    error.value = err instanceof Error ? err.message : t('mail.settings.autoReplySaveFailed')
-  } finally {
-    busy.value = false
-  }
-}
 </script>
 
 <template>
@@ -244,10 +240,13 @@ async function saveRules() {
         <p class="mt-1 text-xs leading-5 text-content-3">
           {{ t('mail.settings.autoReplyPriorityHint') }}
         </p>
+        <p class="mt-1 text-xs leading-5 text-content-3">
+          {{ t('mail.settings.autoReplyAutoSaveHint') }}
+        </p>
       </div>
       <button
         type="button"
-        :disabled="rules.length >= maxRules"
+        :disabled="busy || rules.length >= maxRules"
         class="shrink-0 rounded-full border border-line px-4 py-1.5 text-xs font-medium text-content-2 transition-colors hover:border-primary hover:text-primary disabled:cursor-not-allowed disabled:opacity-50"
         @click="openAdd"
       >
@@ -295,14 +294,16 @@ async function saveRules() {
           <div class="flex shrink-0 items-center gap-1">
             <button
               type="button"
-              class="rounded-lg px-2 py-1 text-xs text-content-2 transition-colors hover:bg-surface hover:text-primary"
+              :disabled="busy"
+              class="rounded-lg px-2 py-1 text-xs text-content-2 transition-colors hover:bg-surface hover:text-primary disabled:cursor-not-allowed disabled:opacity-50"
               @click="openEdit(index)"
             >
               {{ t('mail.settings.autoReplyEdit') }}
             </button>
             <button
               type="button"
-              class="rounded-lg px-2 py-1 text-xs text-red-500 transition-colors hover:bg-red-50 dark:hover:bg-red-950/30"
+              :disabled="busy"
+              class="rounded-lg px-2 py-1 text-xs text-red-500 transition-colors hover:bg-red-50 dark:hover:bg-red-950/30 disabled:cursor-not-allowed disabled:opacity-50"
               @click="removeRule(index)"
             >
               {{ t('mail.settings.autoReplyDelete') }}
@@ -313,19 +314,9 @@ async function saveRules() {
     </div>
 
     <p v-if="error" class="mt-3 text-xs text-red-500">{{ error }}</p>
+    <p v-if="busy" class="mt-3 text-xs text-content-3">{{ t('common.saving') }}</p>
     <p v-if="notice" class="mt-3 text-xs text-primary">{{ notice }}</p>
-
-    <div class="mt-4 flex flex-wrap items-center gap-3">
-      <button
-        type="button"
-        :disabled="busy"
-        class="h-9 rounded-full bg-primary px-5 text-sm font-medium text-on-primary transition-colors hover:bg-primary-hover disabled:opacity-60"
-        @click="saveRules"
-      >
-        {{ busy ? t('common.saving') : t('mail.settings.autoReplySave') }}
-      </button>
-      <p class="text-xs text-content-3">{{ t('mail.settings.autoReplyOutboundHint') }}</p>
-    </div>
+    <p class="mt-3 text-xs text-content-3">{{ t('mail.settings.autoReplyOutboundHint') }}</p>
 
     <div
       v-if="editorOpen"
@@ -410,17 +401,19 @@ async function saveRules() {
         <div class="mt-6 flex justify-end gap-2">
           <button
             type="button"
-            class="h-9 rounded-full border border-line px-4 text-sm text-content-2 transition-colors hover:border-primary hover:text-primary"
+            :disabled="busy"
+            class="h-9 rounded-full border border-line px-4 text-sm text-content-2 transition-colors hover:border-primary hover:text-primary disabled:cursor-not-allowed disabled:opacity-50"
             @click="closeEditor"
           >
             {{ t('common.cancel') }}
           </button>
           <button
             type="button"
-            class="h-9 rounded-full bg-primary px-5 text-sm font-medium text-on-primary transition-colors hover:bg-primary-hover"
+            :disabled="busy"
+            class="h-9 rounded-full bg-primary px-5 text-sm font-medium text-on-primary transition-colors hover:bg-primary-hover disabled:cursor-not-allowed disabled:opacity-60"
             @click="confirmEditor"
           >
-            {{ t('common.confirm') }}
+            {{ busy ? t('common.saving') : t('common.save') }}
           </button>
         </div>
       </div>

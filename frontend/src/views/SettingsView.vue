@@ -1,18 +1,13 @@
 <script setup lang="ts">
-import { computed, onMounted, ref } from 'vue'
+import { computed, ref } from 'vue'
 import { useI18n } from 'vue-i18n'
 import { useRoute, useRouter } from 'vue-router'
-import {
-  getForwardingRules,
-  updateLanguage,
-  updatePassword,
-  updateForwardingRules,
-  type ForwardingRuleInput,
-} from '@/api/auth'
+import { updateLanguage, updatePassword } from '@/api/auth'
 import QuotaBar from '@/components/common/QuotaBar.vue'
 import UserAvatar from '@/components/common/UserAvatar.vue'
 import MailLayout from '@/components/layout/MailLayout.vue'
 import AutoReplyRules from '@/components/settings/AutoReplyRules.vue'
+import ForwardingRules from '@/components/settings/ForwardingRules.vue'
 import { applyUserLanguage, setLocale } from '@/i18n'
 import { useAuthStore } from '@/stores/auth'
 import { formatBytes } from '@/utils/format'
@@ -33,127 +28,7 @@ const passwordBusy = ref(false)
 const passwordError = ref('')
 const passwordNotice = ref('')
 
-const maxForwardingRules = 20
-const maxForwardingRecipients = 20
-const maxForwardingSubject = 255
-interface ForwardingRuleDraft {
-  matchSubject: string
-  recipients: string
-}
-const forwardingRules = ref<ForwardingRuleDraft[]>([])
-const forwardingLoaded = ref(false)
-const forwardingBusy = ref(false)
-const forwardingError = ref('')
-const forwardingNotice = ref('')
-
 const forced = computed(() => route.query.force === '1' || auth.mustChangePassword)
-
-function toDrafts(items: { match_subject: string; recipients: string[] }[]): ForwardingRuleDraft[] {
-  return items.map((rule) => ({
-    matchSubject: rule.match_subject,
-    recipients: rule.recipients.join(', '),
-  }))
-}
-
-function splitRecipients(value: string): string[] {
-  return value
-    .split(/[\s,;]+/)
-    .map((item) => item.trim())
-    .filter(Boolean)
-}
-
-function isEmailAddress(value: string): boolean {
-  return /^[^\s@]+@[^\s@]+$/.test(value)
-}
-
-async function loadForwardingRules() {
-  forwardingError.value = ''
-  try {
-    const response = await getForwardingRules()
-    forwardingRules.value = toDrafts(response.items)
-  } catch (err) {
-    forwardingError.value =
-      err instanceof Error ? err.message : t('mail.settings.forwardingLoadFailed')
-  } finally {
-    forwardingLoaded.value = true
-  }
-}
-
-function addForwardingRule() {
-  if (forwardingRules.value.length >= maxForwardingRules) {
-    return
-  }
-  forwardingRules.value.push({ matchSubject: '', recipients: '' })
-}
-
-function removeForwardingRule(index: number) {
-  forwardingRules.value.splice(index, 1)
-}
-
-async function saveForwardingRules() {
-  forwardingError.value = ''
-  forwardingNotice.value = ''
-  if (forwardingRules.value.length > maxForwardingRules) {
-    forwardingError.value = t('mail.settings.forwardingTooManyRules', {
-      max: maxForwardingRules,
-    })
-    return
-  }
-
-  const payload: ForwardingRuleInput[] = []
-  for (const rule of forwardingRules.value) {
-    const subject = rule.matchSubject.trim()
-    if ([...subject].length > maxForwardingSubject) {
-      forwardingError.value = t('mail.settings.forwardingSubjectTooLong', {
-        max: maxForwardingSubject,
-      })
-      return
-    }
-    const recipients: string[] = []
-    const seen = new Set<string>()
-    for (const address of splitRecipients(rule.recipients)) {
-      if (!isEmailAddress(address)) {
-        forwardingError.value = t('mail.settings.forwardingInvalidRecipient', { email: address })
-        return
-      }
-      const key = address.toLowerCase()
-      if (key === auth.email.toLowerCase()) {
-        forwardingError.value = t('mail.settings.forwardingSelfRecipient')
-        return
-      }
-      if (seen.has(key)) {
-        continue
-      }
-      seen.add(key)
-      recipients.push(address)
-    }
-    if (recipients.length === 0) {
-      forwardingError.value = t('mail.settings.forwardingRecipientsRequired')
-      return
-    }
-    if (recipients.length > maxForwardingRecipients) {
-      forwardingError.value = t('mail.settings.forwardingTooManyRecipients', {
-        max: maxForwardingRecipients,
-      })
-      return
-    }
-    payload.push({ match_subject: subject, recipients })
-  }
-
-  forwardingBusy.value = true
-  try {
-    const response = await updateForwardingRules(payload)
-    forwardingRules.value = toDrafts(response.items)
-    forwardingNotice.value = t('mail.settings.forwardingSaved')
-  } catch (err) {
-    forwardingError.value =
-      err instanceof Error ? err.message : t('mail.settings.forwardingSaveFailed')
-  } finally {
-    forwardingBusy.value = false
-  }
-}
-
-onMounted(loadForwardingRules)
 
 async function saveLanguage() {
   languageNotice.value = ''
@@ -274,91 +149,7 @@ async function changePassword() {
         </div>
       </section>
 
-      <section class="rounded-2xl bg-surface p-6 shadow-sm ring-1 ring-line">
-        <div class="mb-5 flex items-start justify-between gap-3">
-          <div>
-            <h2 class="text-base font-semibold">{{ t('mail.settings.forwarding') }}</h2>
-            <p class="mt-1 text-xs leading-5 text-content-3">
-              {{ t('mail.settings.forwardingHelp') }}
-            </p>
-          </div>
-          <button
-            type="button"
-            :disabled="forwardingRules.length >= maxForwardingRules"
-            class="shrink-0 rounded-full border border-line px-4 py-1.5 text-xs font-medium text-content-2 transition-colors hover:border-primary hover:text-primary disabled:cursor-not-allowed disabled:opacity-50"
-            @click="addForwardingRule"
-          >
-            {{ t('mail.settings.forwardingAdd') }}
-          </button>
-        </div>
-
-        <p v-if="!forwardingLoaded" class="text-sm text-content-3">
-          {{ t('common.loading') }}
-        </p>
-        <p
-          v-else-if="forwardingRules.length === 0"
-          class="rounded-xl border border-dashed border-line px-4 py-6 text-center text-sm text-content-3"
-        >
-          {{ t('mail.settings.forwardingEmpty') }}
-        </p>
-
-        <div class="space-y-3">
-          <div
-            v-for="(rule, index) in forwardingRules"
-            :key="index"
-            class="rounded-xl border border-line bg-page p-4"
-          >
-            <div class="flex items-start justify-between gap-3">
-              <div class="min-w-0 flex-1 space-y-3">
-                <div>
-                  <label class="mb-1.5 block text-xs text-content-2">
-                    {{ t('mail.settings.forwardingSubject') }}
-                  </label>
-                  <input
-                    v-model="rule.matchSubject"
-                    type="text"
-                    :placeholder="t('mail.settings.forwardingSubjectPlaceholder')"
-                    class="h-9 w-full rounded-lg border border-line bg-page px-3 text-sm outline-none transition-colors focus:border-primary"
-                  />
-                </div>
-                <div>
-                  <label class="mb-1.5 block text-xs text-content-2">
-                    {{ t('mail.settings.forwardingRecipients') }}
-                  </label>
-                  <textarea
-                    v-model="rule.recipients"
-                    rows="2"
-                    :placeholder="t('mail.settings.forwardingRecipientsPlaceholder')"
-                    class="w-full rounded-lg border border-line bg-page px-3 py-2 text-sm outline-none transition-colors focus:border-primary"
-                  />
-                </div>
-              </div>
-              <button
-                type="button"
-                class="shrink-0 rounded-lg px-2 py-1 text-xs text-red-500 transition-colors hover:bg-red-50 dark:hover:bg-red-950/30"
-                @click="removeForwardingRule(index)"
-              >
-                {{ t('mail.settings.forwardingRemove') }}
-              </button>
-            </div>
-          </div>
-        </div>
-
-        <p v-if="forwardingError" class="mt-3 text-xs text-red-500">{{ forwardingError }}</p>
-        <p v-if="forwardingNotice" class="mt-3 text-xs text-primary">{{ forwardingNotice }}</p>
-
-        <div class="mt-4 flex flex-wrap items-center gap-3">
-          <button
-            type="button"
-            :disabled="forwardingBusy"
-            class="h-9 rounded-full bg-primary px-5 text-sm font-medium text-on-primary transition-colors hover:bg-primary-hover disabled:opacity-60"
-            @click="saveForwardingRules"
-          >
-            {{ forwardingBusy ? t('common.saving') : t('mail.settings.forwardingSave') }}
-          </button>
-          <p class="text-xs text-content-3">{{ t('mail.settings.forwardingOutboundHint') }}</p>
-        </div>
-      </section>
+      <ForwardingRules />
 
       <AutoReplyRules />
 
