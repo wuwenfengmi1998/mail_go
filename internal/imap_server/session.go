@@ -552,18 +552,33 @@ func (s *imapSession) Search(kind imapserver.NumKind, criteria *imap.SearchCrite
 		return nil, err
 	}
 
+	// UID/序号范围条件依赖邮箱内的相对位置与最大 UID，不能放进
+	// matchesCriteria（只按单封邮件字段判断），在循环里先过滤。
+	maxSeq := uint32(len(msgs))
+	var maxUID uint32
+	for i := range msgs {
+		if uint32(msgs[i].ID) > maxUID {
+			maxUID = uint32(msgs[i].ID)
+		}
+	}
+
 	data := &imap.SearchData{}
 	var seqSet imap.SeqSet
 	var uidSet imap.UIDSet
 	for i := range msgs {
 		msg := &msgs[i]
+		seq := uint32(i + 1)
+		uid := imap.UID(msg.ID)
+		if !matchesNumCriteria(criteria, seq, uid, maxSeq, maxUID) {
+			continue
+		}
 		if !matchesCriteria(msg, criteria) {
 			continue
 		}
 		if kind == imapserver.NumKindSeq {
-			seqSet.AddNum(uint32(i + 1))
+			seqSet.AddNum(seq)
 		} else {
-			uidSet.AddNum(imap.UID(msg.ID))
+			uidSet.AddNum(uid)
 		}
 	}
 	if kind == imapserver.NumKindSeq {
@@ -572,6 +587,23 @@ func (s *imapSession) Search(kind imapserver.NumKind, criteria *imap.SearchCrite
 		data.All = uidSet
 	}
 	return data, nil
+}
+
+// matchesNumCriteria 判断消息是否落在 SEARCH 的 UID / 序号条件内。
+// 多个条件之间为 AND；范围中的 "*"（Stop=0）按邮箱当前最大 UID/序号解析。
+// 移动端增量同步依赖该语义（如 UID SEARCH UID <last+1>:* 只能返回更新的邮件）。
+func matchesNumCriteria(criteria *imap.SearchCriteria, seq uint32, uid imap.UID, maxSeq, maxUID uint32) bool {
+	for _, set := range criteria.UID {
+		if !numSetContains(set, seq, uid, maxSeq, maxUID) {
+			return false
+		}
+	}
+	for _, set := range criteria.SeqNum {
+		if !numSetContains(set, seq, uid, maxSeq, maxUID) {
+			return false
+		}
+	}
+	return true
 }
 
 // matchesCriteria 判断消息是否满足搜索条件（\Deleted 读数据库持久化标记）。
