@@ -19,6 +19,7 @@ type Stores struct {
 	Mailboxes    MailboxStore
 	Forwarding   ForwardingStore
 	AutoReplies  AutoReplyStore
+	AutoClassify AutoClassifyStore
 }
 
 // NewStores creates a new Stores instance with all GORM-backed implementations.
@@ -35,6 +36,7 @@ func NewStores(database *gorm.DB) *Stores {
 		Mailboxes:    newMailboxStore(database),
 		Forwarding:   newForwardingStore(database),
 		AutoReplies:  newAutoReplyStore(database),
+		AutoClassify: newAutoClassifyStore(database),
 	}
 }
 
@@ -49,3 +51,4 @@ var _ = db.MailboxState{}
 var _ = db.Mailbox{}
 var _ = db.ForwardingRule{}
 var _ = db.AutoReplyRule{}
+var _ = db.AutoClassifyRule{}

@@ -723,3 +723,4 @@ graph LR
 | 9 | 首次启动 admin 账户的默认密码 | `admin`（首次登录后强制修改，或 /admin 页面提示修改） | main.go |
 | 10 | Windows 上是否支持 Unix Socket | 不支持，Windows 下 `web.listen` 仅支持 TCP 端口格式 `:8080` | config, web server |
 | 11 | 是否支持自动回复？ | 已支持：用户按标题关键字与有效期（永久/日期段）配置多条规则，HTML 富文本内容；过期规则标注并不再触发，外部走外发队列、本站直接投递，带防循环标记 | smtp_server, web, autoreply |
+| 12 | 是否支持自动分类？ | 已支持：用户可按发件地址（多个、精确匹配邮件头 From）或标题关键字配置多条规则，直接投递到自建文件夹；按列表顺序第一条命中生效，文件夹重命名/删除自动同步规则 | smtp_server, web, autoclassify |

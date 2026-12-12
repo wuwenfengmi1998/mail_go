@@ -56,6 +56,14 @@ export interface AutoReplyRule {
   active: boolean
 }
 
+export interface AutoClassifyRule {
+  id: number
+  match_type: 'sender' | 'subject'
+  match_subject: string
+  match_senders: string[]
+  target_folder: string
+}
+
 export interface Folder {
   name: string
   special_use: string

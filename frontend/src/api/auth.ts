@@ -1,5 +1,5 @@
 import { request, type BanInfo } from './http'
-import type { AutoReplyRule, ForwardingRule, SiteConfig, User } from './types'
+import type { AutoClassifyRule, AutoReplyRule, ForwardingRule, SiteConfig, User } from './types'
 
 export interface LoginResponse {
   user: User
@@ -101,6 +101,30 @@ export function updateAutoReplyRules(
   rules: AutoReplyRuleInput[],
 ): Promise<AutoReplyRulesResponse> {
   return request<AutoReplyRulesResponse>('/me/auto-reply-rules', {
+    method: 'PUT',
+    body: JSON.stringify({ rules }),
+  })
+}
+
+export interface AutoClassifyRuleInput {
+  match_type: 'sender' | 'subject'
+  match_subject: string
+  match_senders: string[]
+  target_folder: string
+}
+
+export interface AutoClassifyRulesResponse {
+  items: AutoClassifyRule[]
+}
+
+export function getAutoClassifyRules(): Promise<AutoClassifyRulesResponse> {
+  return request<AutoClassifyRulesResponse>('/me/auto-classify-rules')
+}
+
+export function updateAutoClassifyRules(
+  rules: AutoClassifyRuleInput[],
+): Promise<AutoClassifyRulesResponse> {
+  return request<AutoClassifyRulesResponse>('/me/auto-classify-rules', {
     method: 'PUT',
     body: JSON.stringify({ rules }),
   })

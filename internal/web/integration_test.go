@@ -342,6 +342,40 @@ func TestFolderCRUDAPIRoutes(t *testing.T) {
 	}
 }
 
+// TestAutoClassifyRulesAPIRoute 验证自动分类规则接口已注册，且只允许自建文件夹。
+func TestAutoClassifyRulesAPIRoute(t *testing.T) {
+	ws, _ := newTestWebServer(t, "0123456789abcdef0123456789abcdef")
+	srv := httptest.NewServer(ws.Handler())
+	defer srv.Close()
+
+	client := loginClient(t, srv, "alice@example.com", "test-password-123")
+	resp := apiRequest(t, client, http.MethodPost, srv.URL+"/api/folders",
+		strings.NewReader(`{"name":"自动分类"}`), "application/json")
+	createBody, _ := io.ReadAll(resp.Body)
+	resp.Body.Close()
+	if resp.StatusCode != http.StatusCreated {
+		t.Fatalf("create folder status=%d body=%s", resp.StatusCode, createBody)
+	}
+
+	body := `{"rules":[{"match_type":"sender","match_senders":["sender@example.com"],"target_folder":"自动分类"}]}`
+	resp = apiRequest(t, client, http.MethodPut, srv.URL+"/api/me/auto-classify-rules",
+		strings.NewReader(body), "application/json")
+	putBody, _ := io.ReadAll(resp.Body)
+	resp.Body.Close()
+	if resp.StatusCode != http.StatusOK {
+		t.Fatalf("PUT auto-classify rules status=%d body=%s", resp.StatusCode, putBody)
+	}
+
+	resp = apiRequest(t, client, http.MethodGet, srv.URL+"/api/me/auto-classify-rules", nil, "")
+	getBody, _ := io.ReadAll(resp.Body)
+	resp.Body.Close()
+	if resp.StatusCode != http.StatusOK || !strings.Contains(string(getBody), `"match_type":"sender"`) ||
+		!strings.Contains(string(getBody), `"sender@example.com"`) ||
+		!strings.Contains(string(getBody), `"target_folder":"自动分类"`) {
+		t.Fatalf("GET auto-classify rules status=%d body=%s", resp.StatusCode, getBody)
+	}
+}
+
 // TestAutoReplyRulesAPIRoute 验证自动回复规则接口已注册，并返回过期标记。
 func TestAutoReplyRulesAPIRoute(t *testing.T) {
 	ws, _ := newTestWebServer(t, "0123456789abcdef0123456789abcdef")

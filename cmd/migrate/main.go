@@ -136,6 +136,28 @@ func main() {
 		log.Println("auto_reply_rules: 源库无此表，跳过")
 	}
 
+	// ---- auto_classify_rules（旧版源库可能没有该表）----
+	var autoClassifyWant int64 = -1
+	var acTableCount int64
+	sdb.Raw("SELECT COUNT(*) FROM sqlite_master WHERE type='table' AND name='auto_classify_rules'").Scan(&acTableCount)
+	if acTableCount > 0 {
+		var rules []db.AutoClassifyRule
+		if err := sdb.Order("id").Find(&rules).Error; err != nil {
+			log.Fatalf("读 auto_classify_rules: %v", err)
+		}
+		for i := range rules {
+			rules[i].CreatedAt = rules[i].CreatedAt.UTC()
+			rules[i].UpdatedAt = rules[i].UpdatedAt.UTC()
+		}
+		if err := mw.Create(&rules).Error; err != nil {
+			log.Fatalf("写 auto_classify_rules: %v", err)
+		}
+		autoClassifyWant = int64(len(rules))
+		log.Printf("auto_classify_rules: %d", len(rules))
+	} else {
+		log.Println("auto_classify_rules: 源库无此表，跳过")
+	}
+
 	// ---- messages ----
 	var msgs []db.Message
 	if err := sdb.Order("id").Find(&msgs).Error; err != nil {
@@ -304,6 +326,9 @@ func main() {
 	}
 	if autoReplyWant >= 0 {
 		check("auto_reply_rules", autoReplyWant)
+	}
+	if autoClassifyWant >= 0 {
+		check("auto_classify_rules", autoClassifyWant)
 	}
 	check("messages", int64(len(msgs)))
 	check("attachments", int64(len(atts)))

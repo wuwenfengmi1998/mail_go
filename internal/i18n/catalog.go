@@ -370,6 +370,21 @@ var en = map[string]string{
 	"自动回复日期无效":              "Invalid auto-reply date",
 	"开始日期不能晚于结束日期":          "The start date cannot be later than the end date",
 
+	// ---------- 自动分类规则（auto_classify.go / autoclassify） ----------
+	"加载自动分类规则失败: %v":        "Failed to load auto-classification rules: %v",
+	"保存自动分类规则失败: %v":        "Failed to save auto-classification rules: %v",
+	"自动分类规则无效":              "Invalid auto-classification rule",
+	"自动分类规则数量超出限制（最多 %d 条）": "Too many auto-classification rules (maximum %d)",
+	"请输入匹配标题":               "Please enter a subject match",
+	"自动分类标题过长（最多 %d 个字符）":   "Auto-classification subject match is too long (maximum %d characters)",
+	"请选择目标文件夹":              "Please select a target folder",
+	"目标文件夹不存在":              "The target folder does not exist",
+	"目标文件夹必须是自建文件夹":         "The target folder must be a custom folder",
+	"匹配方式无效":                "Invalid match type",
+	"请输入至少一个发件地址":           "Please enter at least one sender address",
+	"发件地址无效: %s":            "Invalid sender address: %s",
+	"发件地址数量超出限制（最多 %d 个）":   "Too many sender addresses (maximum %d)",
+
 	// ---------- 管理操作错误（admin.go） ----------
 	"无效的连接ID":       "Invalid connection ID",
 	"连接不存在或已断开":     "Connection does not exist or is disconnected",
@@ -782,6 +797,21 @@ var ja = map[string]string{
 	"请选择开始日期和结束日期":          "開始日と終了日を選択してください",
 	"自动回复日期无效":              "自動返信の日付が無効です",
 	"开始日期不能晚于结束日期":          "開始日は終了日より後にできません",
+
+	// ---------- 自動分類ルール（auto_classify.go / autoclassify） ----------
+	"加载自动分类规则失败: %v":        "自動分類ルールの読み込みに失敗しました: %v",
+	"保存自动分类规则失败: %v":        "自動分類ルールの保存に失敗しました: %v",
+	"自动分类规则无效":              "自動分類ルールが無効です",
+	"自动分类规则数量超出限制（最多 %d 条）": "自動分類ルールが多すぎます（最大 %d 件）",
+	"请输入匹配标题":               "件名の一致条件を入力してください",
+	"自动分类标题过长（最多 %d 个字符）":   "自動分類の件名一致文字列が長すぎます（最大 %d 文字）",
+	"请选择目标文件夹":              "移動先フォルダを選択してください",
+	"目标文件夹不存在":              "移動先フォルダが存在しません",
+	"目标文件夹必须是自建文件夹":         "移動先にはカスタムフォルダを指定してください",
+	"匹配方式无效":                "一致方式が無効です",
+	"请输入至少一个发件地址":           "送信元アドレスを少なくとも 1 つ入力してください",
+	"发件地址无效: %s":            "送信元アドレスが無効です: %s",
+	"发件地址数量超出限制（最多 %d 个）":   "送信元アドレスが多すぎます（最大 %d 件）",
 
 	// ---------- 管理操作错误（admin.go） ----------
 	"无效的连接ID":       "無効な接続 ID",

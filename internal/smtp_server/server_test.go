@@ -10,6 +10,7 @@ import (
 	"time"
 
 	"mail_go/config"
+	"mail_go/internal/autoclassify"
 	"mail_go/internal/autoreply"
 	"mail_go/internal/db"
 	dkimgen "mail_go/internal/dkim"
@@ -98,7 +99,7 @@ func TestSaveMessagePersistsAttachments(t *testing.T) {
 	if err != nil {
 		t.Fatalf("open sqlite: %v", err)
 	}
-	if err := gdb.AutoMigrate(&db.User{}, &db.Domain{}, &db.Message{}, &db.Attachment{}, &db.BanEntry{}, &db.OutboundMessage{}, &db.ProtocolLog{}, &db.ForwardingRule{}, &db.AutoReplyRule{}); err != nil {
+	if err := gdb.AutoMigrate(&db.User{}, &db.Domain{}, &db.Message{}, &db.Attachment{}, &db.BanEntry{}, &db.OutboundMessage{}, &db.ProtocolLog{}, &db.ForwardingRule{}, &db.AutoReplyRule{}, &db.Mailbox{}, &db.AutoClassifyRule{}); err != nil {
 		t.Fatalf("migrate: %v", err)
 	}
 	stores := store.NewStores(gdb)
@@ -155,7 +156,7 @@ func TestSessionLoggingRecordsAuthFailure(t *testing.T) {
 	if err != nil {
 		t.Fatalf("open sqlite: %v", err)
 	}
-	if err := gdb.AutoMigrate(&db.User{}, &db.Domain{}, &db.Message{}, &db.Attachment{}, &db.BanEntry{}, &db.OutboundMessage{}, &db.ProtocolLog{}, &db.ForwardingRule{}, &db.AutoReplyRule{}); err != nil {
+	if err := gdb.AutoMigrate(&db.User{}, &db.Domain{}, &db.Message{}, &db.Attachment{}, &db.BanEntry{}, &db.OutboundMessage{}, &db.ProtocolLog{}, &db.ForwardingRule{}, &db.AutoReplyRule{}, &db.Mailbox{}, &db.AutoClassifyRule{}); err != nil {
 		t.Fatalf("migrate: %v", err)
 	}
 	stores := store.NewStores(gdb)
@@ -211,7 +212,7 @@ func TestSessionLoggingRecordsDelivery(t *testing.T) {
 	if err != nil {
 		t.Fatalf("open sqlite: %v", err)
 	}
-	if err := gdb.AutoMigrate(&db.User{}, &db.Domain{}, &db.Message{}, &db.Attachment{}, &db.BanEntry{}, &db.OutboundMessage{}, &db.ProtocolLog{}, &db.ForwardingRule{}, &db.AutoReplyRule{}); err != nil {
+	if err := gdb.AutoMigrate(&db.User{}, &db.Domain{}, &db.Message{}, &db.Attachment{}, &db.BanEntry{}, &db.OutboundMessage{}, &db.ProtocolLog{}, &db.ForwardingRule{}, &db.AutoReplyRule{}, &db.Mailbox{}, &db.AutoClassifyRule{}); err != nil {
 		t.Fatalf("migrate: %v", err)
 	}
 	stores := store.NewStores(gdb)
@@ -253,12 +254,12 @@ func newQuotaTestSession(t *testing.T, quotaBytes, usedBytes int64) (*smtpSessio
 	if err != nil {
 		t.Fatalf("open sqlite: %v", err)
 	}
-	if err := gdb.AutoMigrate(&db.User{}, &db.Domain{}, &db.Message{}, &db.Attachment{}, &db.BanEntry{}, &db.OutboundMessage{}, &db.ProtocolLog{}, &db.ForwardingRule{}, &db.AutoReplyRule{}); err != nil {
+	if err := gdb.AutoMigrate(&db.User{}, &db.Domain{}, &db.Message{}, &db.Attachment{}, &db.BanEntry{}, &db.OutboundMessage{}, &db.ProtocolLog{}, &db.ForwardingRule{}, &db.AutoReplyRule{}, &db.Mailbox{}, &db.AutoClassifyRule{}); err != nil {
 		t.Fatalf("migrate: %v", err)
 	}
 	stores := store.NewStores(gdb)
 	attStorage := storage.NewAttachmentStorage(t.TempDir())
-	srv := &SMTPServer{stores: stores, storage: attStorage}
+	srv := &SMTPServer{stores: stores, storage: attStorage, classifier: autoclassify.NewClassifier(stores)}
 	sess := &smtpSession{
 		backend:   &smtpBackend{server: srv, mode: smtpModeInbound},
 		clientIP:  "203.0.113.10",
@@ -536,6 +537,70 @@ func TestInboundDataTriggersForwardingRule(t *testing.T) {
 	}
 	if !bytes.Contains(call.raw, []byte("hello forwarding")) {
 		t.Fatalf("forwarded raw lost body:\n%s", call.raw)
+	}
+}
+
+// TestInboundDataClassifiesToCustomFolder 验证 SMTP 入站命中分类规则时
+// 直接投递到目标自建文件夹，收件箱不保留副本。
+func TestInboundDataClassifiesToCustomFolder(t *testing.T) {
+	sess, stores, _, user := newQuotaTestSession(t, 1<<20, 0)
+	sess.from = "sender@remote.test"
+	if err := stores.Mailboxes.Create(&db.Mailbox{UserID: user.ID, Name: "账单", IsSubscribed: true}); err != nil {
+		t.Fatalf("create mailbox: %v", err)
+	}
+	if _, err := stores.AutoClassify.ReplaceForUser(user.ID, []db.AutoClassifyRule{
+		{MatchSubject: "账单", TargetFolder: "账单"},
+	}); err != nil {
+		t.Fatalf("create classify rule: %v", err)
+	}
+
+	raw := []byte("From: sender@remote.test\r\n" +
+		"To: alice@example.com\r\n" +
+		"Subject: 本月账单通知\r\n" +
+		"\r\n" +
+		"hello classify\r\n")
+	if err := sess.Data(bytes.NewReader(raw)); err != nil {
+		t.Fatalf("Data: %v", err)
+	}
+
+	msgs, err := stores.Mails.ListAllByUserAndFolder(user.ID, "账单")
+	if err != nil || len(msgs) != 1 {
+		t.Fatalf("target folder messages = %d (err=%v), want 1", len(msgs), err)
+	}
+	if inbox, err := stores.Mails.ListAllByUserAndFolder(user.ID, "INBOX"); err != nil || len(inbox) != 0 {
+		t.Fatalf("inbox messages = %d (err=%v), want 0", len(inbox), err)
+	}
+}
+
+// TestInboundDataClassifiesBySenderAddress 验证按邮件头 From 发件地址分类。
+func TestInboundDataClassifiesBySenderAddress(t *testing.T) {
+	sess, stores, _, user := newQuotaTestSession(t, 1<<20, 0)
+	sess.from = "envelope@remote.test"
+	if err := stores.Mailboxes.Create(&db.Mailbox{UserID: user.ID, Name: "同事", IsSubscribed: true}); err != nil {
+		t.Fatalf("create mailbox: %v", err)
+	}
+	if _, err := stores.AutoClassify.ReplaceForUser(user.ID, []db.AutoClassifyRule{
+		{
+			MatchType:    autoclassify.MatchTypeSender,
+			MatchSenders: []string{"bob@example.com"},
+			TargetFolder: "同事",
+		},
+	}); err != nil {
+		t.Fatalf("create classify rule: %v", err)
+	}
+
+	raw := []byte("From: Bob <BOB@example.com>\r\n" +
+		"To: alice@example.com\r\n" +
+		"Subject: any subject\r\n" +
+		"\r\n" +
+		"hello sender classify\r\n")
+	if err := sess.Data(bytes.NewReader(raw)); err != nil {
+		t.Fatalf("Data: %v", err)
+	}
+
+	msgs, err := stores.Mails.ListAllByUserAndFolder(user.ID, "同事")
+	if err != nil || len(msgs) != 1 {
+		t.Fatalf("target folder messages = %d (err=%v), want 1", len(msgs), err)
 	}
 }
 

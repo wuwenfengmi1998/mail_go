@@ -14,6 +14,7 @@ import (
 	"strings"
 	"time"
 
+	"mail_go/internal/autoclassify"
 	"mail_go/internal/autoreply"
 	"mail_go/internal/db"
 	"mail_go/internal/forwarding"
@@ -130,6 +131,8 @@ type MailHandler struct {
 	forwarder *forwarding.Forwarder
 	// autoReplier 用户自动回复规则执行器（本地投递成功后触发），可空。
 	autoReplier *autoreply.Dispatcher
+	// classifier 自动分类规则执行器（投递前决定目标文件夹）。
+	classifier *autoclassify.Classifier
 	// authServID 本地提交写入 Authentication-Results 时使用的 authserv-id。
 	authServID string
 }
@@ -143,6 +146,7 @@ func NewMailHandler(stores *store.Stores, attStorage *storage.AttachmentStorage,
 	}
 	h.forwarder = forwarding.NewForwarder(stores, attStorage, enqueuer, pusher)
 	h.autoReplier = autoreply.NewDispatcher(stores, enqueuer, pusher)
+	h.classifier = autoclassify.NewClassifier(stores)
 	return h
 }
 
@@ -762,10 +766,14 @@ func (h *MailHandler) DoSend(c *gin.Context) {
 	forwardedLocal := make(map[uint]bool, len(localUsers))
 	autoRepliedLocal := make(map[uint]bool, len(localUsers))
 	for _, rcptUser := range localUsers {
+		folder := autoclassify.InboxFolder
+		if h.classifier != nil {
+			folder = h.classifier.TargetFolder(rcptUser.ID, fromAddr, subject)
+		}
 		inboxMsg := &db.Message{
 			UserID:    rcptUser.ID,
 			MessageID: messageID,
-			Folder:    "INBOX",
+			Folder:    folder,
 			FromAddr:  fromAddr,
 			ToAddr:    to,
 			CcAddr:    cc,

@@ -160,13 +160,17 @@ func (s *userStoreGorm) Update(user *db.User) error {
 	return s.db.Save(user).Error
 }
 
-// Delete removes a user by ID and cleans up their forwarding and auto-reply rules.
+// Delete removes a user by ID and cleans up their forwarding, auto-reply
+// and auto-classification rules.
 func (s *userStoreGorm) Delete(id uint) error {
 	return s.db.Transaction(func(tx *gorm.DB) error {
 		if err := tx.Where("user_id = ?", id).Delete(&db.ForwardingRule{}).Error; err != nil {
 			return err
 		}
 		if err := tx.Where("user_id = ?", id).Delete(&db.AutoReplyRule{}).Error; err != nil {
+			return err
+		}
+		if err := tx.Where("user_id = ?", id).Delete(&db.AutoClassifyRule{}).Error; err != nil {
 			return err
 		}
 		return tx.Delete(&db.User{}, id).Error

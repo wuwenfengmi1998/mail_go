@@ -7,6 +7,7 @@ import QuotaBar from '@/components/common/QuotaBar.vue'
 import UserAvatar from '@/components/common/UserAvatar.vue'
 import MailLayout from '@/components/layout/MailLayout.vue'
 import AutoReplyRules from '@/components/settings/AutoReplyRules.vue'
+import AutoClassifyRules from '@/components/settings/AutoClassifyRules.vue'
 import ForwardingRules from '@/components/settings/ForwardingRules.vue'
 import { applyUserLanguage, setLocale } from '@/i18n'
 import { useAuthStore } from '@/stores/auth'
@@ -152,6 +153,8 @@ async function changePassword() {
       <ForwardingRules />
 
       <AutoReplyRules />
+
+      <AutoClassifyRules />
 
       <section class="rounded-2xl bg-surface p-6 shadow-sm ring-1 ring-line">
         <h2 class="mb-5 text-base font-semibold">{{ t('mail.settings.password') }}</h2>

@@ -13,6 +13,7 @@ import (
 	"time"
 
 	"mail_go/config"
+	"mail_go/internal/autoclassify"
 	"mail_go/internal/autoreply"
 	"mail_go/internal/connhub"
 	"mail_go/internal/db"
@@ -52,6 +53,8 @@ type SMTPServer struct {
 	forwarder *forwarding.Forwarder
 	// autoReplier 用户自动回复规则执行器（本地投递成功后触发）。
 	autoReplier *autoreply.Dispatcher
+	// classifier 自动分类规则执行器（投递前决定目标文件夹）。
+	classifier *autoclassify.Classifier
 	// authVerifier 入站 SPF/DKIM/DMARC 校验器；inbound_auth=off 时为 nil。
 	authVerifier *mailauth.Verifier
 }
@@ -66,6 +69,7 @@ func NewSMTPServer(cfg config.SMTPConfig, stores *store.Stores, attStorage *stor
 	}
 	srv.forwarder = forwarding.NewForwarder(stores, attStorage, enqueuer, pusher)
 	srv.autoReplier = autoreply.NewDispatcher(stores, enqueuer, pusher)
+	srv.classifier = autoclassify.NewClassifier(stores)
 	switch strings.ToLower(strings.TrimSpace(cfg.InboundAuth)) {
 	case config.InboundAuthOff:
 		// 显式关闭，不创建校验器
@@ -418,7 +422,8 @@ func (s *smtpSession) Data(r io.Reader) error {
 		return qerr
 	}
 
-	// Local recipients: deliver to INBOX.
+	// Local recipients: classify into a target folder (INBOX by default),
+	// then deliver the message.
 	localDelivered := 0
 	storedByUser := make(map[uint]int64, len(charged))
 	forwardedUsers := make(map[uint]bool, len(s.localRcpts))
@@ -434,13 +439,17 @@ func (s *smtpSession) Data(r io.Reader) error {
 			log.Printf("SMTP: recipient not found %s, skipping", rcpt)
 			continue
 		}
-		msg, stored, err := s.saveMessage(user.ID, "INBOX", parsed, data, false)
+		folder := autoclassify.InboxFolder
+		if classifier := s.backend.server.classifier; classifier != nil {
+			folder = classifier.TargetFolder(user.ID, parsed.fromAddr, parsed.subject)
+		}
+		msg, stored, err := s.saveMessage(user.ID, folder, parsed, data, false)
 		if err != nil {
 			log.Printf("SMTP: failed to create message for %s: %v", rcpt, err)
 			continue
 		}
 		storedByUser[user.ID] += stored
-		log.Printf("SMTP: message delivered to %s", rcpt)
+		log.Printf("SMTP: message delivered to %s (%s)", rcpt, folder)
 		localDelivered++
 		// 本地投递成功 → IMAP 新邮件推送（IDLE 客户端实时收到通知）
 		if pusher := s.backend.server.pusher; pusher != nil && msg != nil {

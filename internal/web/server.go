@@ -167,6 +167,7 @@ func (ws *WebServer) registerRoutes() {
 	mailHandler := handlers.NewMailHandler(ws.stores, ws.storage, ws.outbound, imap_server.NewMailboxService(ws.stores), ws.pusher, ws.smtpDomain)
 	forwardingHandler := handlers.NewForwardingHandler(ws.stores)
 	autoReplyHandler := handlers.NewAutoReplyHandler(ws.stores, webTZ)
+	autoClassifyHandler := handlers.NewAutoClassifyHandler(ws.stores)
 	adminHandler := handlers.NewAdminHandler(ws.stores, ws.storage, filepath.Join(ws.storageCfg.BaseDir, "tls", "domains"), ws.caddyDataDir, ws.outbound, ws.cfg.ProtocolLogKeepDays, ws.hub, webTZ)
 
 	ws.engine.Use(middleware.SecurityHeaders())
@@ -210,6 +211,8 @@ func (ws *WebServer) registerRoutes() {
 		authed.PUT("/me/forwarding-rules", forwardingHandler.Replace)
 		authed.GET("/me/auto-reply-rules", autoReplyHandler.List)
 		authed.PUT("/me/auto-reply-rules", autoReplyHandler.Replace)
+		authed.GET("/me/auto-classify-rules", autoClassifyHandler.List)
+		authed.PUT("/me/auto-classify-rules", autoClassifyHandler.Replace)
 
 		authed.GET("/folders", mailHandler.Folders)
 		authed.POST("/folders", mailHandler.CreateFolder)

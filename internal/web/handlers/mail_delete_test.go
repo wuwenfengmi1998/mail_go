@@ -27,7 +27,7 @@ func newMailTestHandler(t *testing.T) (*MailHandler, *store.Stores) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	if err := gdb.AutoMigrate(&db.User{}, &db.Domain{}, &db.Message{}, &db.Attachment{}, &db.Mailbox{}, &db.MailboxState{}); err != nil {
+	if err := gdb.AutoMigrate(&db.User{}, &db.Domain{}, &db.Message{}, &db.Attachment{}, &db.Mailbox{}, &db.MailboxState{}, &db.AutoClassifyRule{}); err != nil {
 		t.Fatal(err)
 	}
 	stores := store.NewStores(gdb)

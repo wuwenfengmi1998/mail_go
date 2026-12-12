@@ -278,3 +278,26 @@ type AutoReplyRule struct {
 func (AutoReplyRule) TableName() string {
 	return "auto_reply_rules"
 }
+
+// AutoClassifyRule 是用户配置的自动分类规则：收到邮件时按标题关键字匹配，
+// 命中后把邮件直接投递到指定的自建文件夹。
+type AutoClassifyRule struct {
+	ID     uint `gorm:"primaryKey" json:"id"`
+	UserID uint `gorm:"index;not null" json:"user_id"`
+	// MatchType 匹配方式：sender（发件地址，默认新规则）| subject（匹配标题）。
+	// 数据库默认 subject，兼容自动分类功能早期只有标题匹配的规则。
+	MatchType string `gorm:"size:16;default:subject" json:"match_type"`
+	// MatchSubject 标题匹配关键字；MatchType=subject 时必填。
+	MatchSubject string `gorm:"size:255" json:"match_subject"`
+	// MatchSenders 发件地址列表；MatchType=sender 时必填，精确匹配邮件头 From。
+	MatchSenders []string `gorm:"serializer:json;type:text" json:"match_senders"`
+	// TargetFolder 必须是用户的自建文件夹（不能是系统文件夹）。
+	TargetFolder string    `gorm:"size:64;not null" json:"target_folder"`
+	CreatedAt    time.Time `json:"created_at"`
+	UpdatedAt    time.Time `json:"updated_at"`
+}
+
+// TableName specifies the table name for AutoClassifyRule.
+func (AutoClassifyRule) TableName() string {
+	return "auto_classify_rules"
+}

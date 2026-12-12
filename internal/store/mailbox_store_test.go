@@ -16,7 +16,7 @@ func newMailboxTestStore(t *testing.T) (MailboxStore, *gorm.DB) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	if err := gdb.AutoMigrate(&db.Mailbox{}, &db.Message{}, &db.MailboxState{}); err != nil {
+	if err := gdb.AutoMigrate(&db.Mailbox{}, &db.Message{}, &db.MailboxState{}, &db.AutoClassifyRule{}); err != nil {
 		t.Fatal(err)
 	}
 	return newMailboxStore(gdb), gdb

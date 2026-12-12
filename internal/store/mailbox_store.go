@@ -139,6 +139,10 @@ func (s *mailboxStoreGorm) Delete(userID uint, name string) error {
 			Delete(&db.Mailbox{}).Error; err != nil {
 			return err
 		}
+		if err := tx.Where("user_id = ? AND target_folder = ?", userID, name).
+			Delete(&db.AutoClassifyRule{}).Error; err != nil {
+			return err
+		}
 		return tx.Where("user_id = ? AND folder = ?", userID, name).
 			Delete(&db.MailboxState{}).Error
 	})
@@ -157,6 +161,10 @@ func (s *mailboxStoreGorm) DeleteAndMoveMessages(userID uint, name, dest string)
 			Delete(&db.Mailbox{}).Error; err != nil {
 			return err
 		}
+		if err := tx.Where("user_id = ? AND target_folder = ?", userID, name).
+			Delete(&db.AutoClassifyRule{}).Error; err != nil {
+			return err
+		}
 		return tx.Where("user_id = ? AND folder = ?", userID, name).
 			Delete(&db.MailboxState{}).Error
 	})
@@ -173,6 +181,11 @@ func (s *mailboxStoreGorm) Rename(userID uint, oldName, newName string) error {
 		if err := tx.Model(&db.Message{}).
 			Where("user_id = ? AND folder = ?", userID, oldName).
 			Update("folder", newName).Error; err != nil {
+			return err
+		}
+		if err := tx.Model(&db.AutoClassifyRule{}).
+			Where("user_id = ? AND target_folder = ?", userID, oldName).
+			Update("target_folder", newName).Error; err != nil {
 			return err
 		}
 		// 旧 UIDVALIDITY 不再适用：删除状态记录，下次访问重新生成，
