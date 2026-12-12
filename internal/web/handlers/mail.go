@@ -636,34 +636,81 @@ func (h *MailHandler) MarkRead(c *gin.Context) {
 	noContent(c)
 }
 
-// DownloadAttachment serves an attachment file for download.
-func (h *MailHandler) DownloadAttachment(c *gin.Context) {
-	userID := c.GetUint("userID")
-	id, valid := parseIDParam(c)
-	if !valid {
+// isPreviewableImage 判断附件是否可作为图片在浏览器内预览。
+// 仅允许栅格图片：SVG 可能包含脚本，直接访问 inline 响应会带来同源 XSS
+// 风险；其他非图片类型同样只允许下载。
+func isPreviewableImage(contentType string) bool {
+	ct := strings.ToLower(strings.TrimSpace(strings.SplitN(contentType, ";", 2)[0]))
+	switch ct {
+	case "image/png", "image/jpeg", "image/jpg", "image/gif", "image/webp",
+		"image/bmp", "image/avif", "image/x-icon", "image/vnd.microsoft.icon":
+		return true
+	default:
+		return false
+	}
+}
+
+// serveAttachmentFile 输出附件内容。inline=true 时仅允许安全图片类型，
+// 并使用 inline disposition 供 <img>/灯箱直接加载。
+func serveAttachmentFile(c *gin.Context, storage *storage.AttachmentStorage, attachment *db.Attachment, inline bool) {
+	if inline && !isPreviewableImage(attachment.ContentType) {
+		failKey(c, http.StatusUnsupportedMediaType, "attachment_not_previewable", "该附件不支持预览")
 		return
 	}
 
-	attachment, err := h.stores.Attachments.GetByID(id)
-	if err != nil {
-		failKey(c, http.StatusNotFound, "attachment_not_found", "附件不存在")
-		return
-	}
-
-	message, err := h.stores.Mails.GetByID(attachment.MessageID)
-	if err != nil || message.UserID != userID {
-		failKey(c, http.StatusForbidden, "forbidden", "禁止访问")
-		return
-	}
-
-	data, err := h.storage.Read(attachment.FilePath)
+	data, err := storage.Read(attachment.FilePath)
 	if err != nil {
 		failKey(c, http.StatusInternalServerError, "read_attachment_failed", "读取附件失败")
 		return
 	}
 
-	c.Header("Content-Disposition", formatContentDisposition(attachment.FileName))
+	disposition := "attachment"
+	if inline {
+		disposition = "inline"
+		c.Header("Cache-Control", "private, max-age=300")
+	}
+	c.Header("Content-Disposition", mime.FormatMediaType(disposition, map[string]string{"filename": attachment.FileName}))
 	c.Data(http.StatusOK, attachment.ContentType, data)
+}
+
+// getOwnedAttachment 读取附件并校验其所属邮件属于当前用户。
+func (h *MailHandler) getOwnedAttachment(c *gin.Context) (*db.Attachment, bool) {
+	userID := c.GetUint("userID")
+	id, valid := parseIDParam(c)
+	if !valid {
+		return nil, false
+	}
+
+	attachment, err := h.stores.Attachments.GetByID(id)
+	if err != nil {
+		failKey(c, http.StatusNotFound, "attachment_not_found", "附件不存在")
+		return nil, false
+	}
+
+	message, err := h.stores.Mails.GetByID(attachment.MessageID)
+	if err != nil || message.UserID != userID {
+		failKey(c, http.StatusForbidden, "forbidden", "禁止访问")
+		return nil, false
+	}
+	return attachment, true
+}
+
+// DownloadAttachment serves an attachment file for download.
+func (h *MailHandler) DownloadAttachment(c *gin.Context) {
+	attachment, valid := h.getOwnedAttachment(c)
+	if !valid {
+		return
+	}
+	serveAttachmentFile(c, h.storage, attachment, false)
+}
+
+// PreviewAttachment serves an image attachment inline for the lightbox.
+func (h *MailHandler) PreviewAttachment(c *gin.Context) {
+	attachment, valid := h.getOwnedAttachment(c)
+	if !valid {
+		return
+	}
+	serveAttachmentFile(c, h.storage, attachment, true)
 }
 
 // formatBytes converts a file size in bytes to a human-readable string.

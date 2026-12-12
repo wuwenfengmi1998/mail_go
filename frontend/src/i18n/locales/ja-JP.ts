@@ -37,6 +37,14 @@ export default {
     next: '次へ',
     last: '最後',
     empty: 'データがありません',
+    lightbox: {
+      title: '画像プレビュー',
+      close: '閉じる',
+      previous: '前へ',
+      next: '次へ',
+      imageAlt: '{index} 枚目の画像',
+      loadFailed: '画像の読み込みに失敗しました',
+    },
   },
   header: {
     admin: '管理画面',
@@ -130,6 +138,7 @@ export default {
       to: '宛先：',
       cc: 'CC：',
       attachments: '添付ファイル',
+      previewHint: '画像をクリックして拡大表示',
       download: '添付ファイルをダウンロード',
       authWarning: '送信者の認証に失敗しました。偽装の可能性があります',
       authPass: '成功',

@@ -845,22 +845,33 @@ func (h *AdminHandler) AdminViewMail(c *gin.Context) {
 
 // AdminDownloadAttachment serves an attachment file for admin.
 func (h *AdminHandler) AdminDownloadAttachment(c *gin.Context) {
+	attachment := h.adminAttachment(c)
+	if attachment == nil {
+		return
+	}
+	serveAttachmentFile(c, h.storage, attachment, false)
+}
+
+// AdminPreviewAttachment serves an image attachment inline for the admin lightbox.
+func (h *AdminHandler) AdminPreviewAttachment(c *gin.Context) {
+	attachment := h.adminAttachment(c)
+	if attachment == nil {
+		return
+	}
+	serveAttachmentFile(c, h.storage, attachment, true)
+}
+
+func (h *AdminHandler) adminAttachment(c *gin.Context) *db.Attachment {
 	id, valid := parseIDParam(c)
 	if !valid {
-		return
+		return nil
 	}
 	attachment, err := h.stores.Attachments.GetByID(id)
 	if err != nil {
 		failKey(c, http.StatusNotFound, "attachment_not_found", "附件不存在")
-		return
+		return nil
 	}
-	data, err := h.storage.Read(attachment.FilePath)
-	if err != nil {
-		failKey(c, http.StatusInternalServerError, "read_attachment_failed", "读取附件失败")
-		return
-	}
-	c.Header("Content-Disposition", formatContentDisposition(attachment.FileName))
-	c.Data(http.StatusOK, attachment.ContentType, data)
+	return attachment
 }
 
 // ListOutbound 返回外发队列。

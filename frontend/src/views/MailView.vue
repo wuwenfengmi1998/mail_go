@@ -2,22 +2,16 @@
 import { onMounted, ref } from 'vue'
 import { useI18n } from 'vue-i18n'
 import { useRoute, useRouter } from 'vue-router'
-import {
-  deleteMessage,
-  downloadAttachment,
-  getMessage,
-  purgeMessage,
-  restoreMessage,
-} from '@/api/mail'
+import { deleteMessage, getMessage, purgeMessage, restoreMessage } from '@/api/mail'
 import type { MessageDetail } from '@/api/types'
 import AuthBadges from '@/components/common/AuthBadges.vue'
 import ConfirmDialog from '@/components/common/ConfirmDialog.vue'
 import UserAvatar from '@/components/common/UserAvatar.vue'
 import MailLayout from '@/components/layout/MailLayout.vue'
+import MailAttachments from '@/components/mail/MailAttachments.vue'
 import { useFoldersStore } from '@/stores/folders'
 import { useSiteStore } from '@/stores/site'
-import { saveBlob } from '@/utils/download'
-import { folderLabel, formatBytes, formatDateTime } from '@/utils/format'
+import { folderLabel, formatDateTime } from '@/utils/format'
 
 const { t, locale } = useI18n()
 const route = useRoute()
@@ -117,15 +111,6 @@ async function restore() {
   }
 }
 
-async function download(attachmentId: number, filename: string) {
-  try {
-    const blob = await downloadAttachment(attachmentId)
-    saveBlob(blob, filename)
-  } catch (err) {
-    error.value = err instanceof Error ? err.message : t('common.network')
-  }
-}
-
 function resizeFrame() {
   const element = frame.value
   if (!element?.contentDocument?.body) return
@@ -211,6 +196,12 @@ function resizeFrame() {
           </div>
         </div>
 
+        <MailAttachments
+          v-if="message.attachments?.length"
+          :attachments="message.attachments"
+          class="border-b border-line px-5 py-4 sm:px-7"
+        />
+
         <div class="px-5 py-5 sm:px-7">
           <div v-if="message.html_body" class="overflow-hidden rounded-xl border border-line">
             <iframe
@@ -223,26 +214,6 @@ function resizeFrame() {
             />
           </div>
           <pre v-else class="whitespace-pre-wrap font-sans text-sm leading-7">{{ message.text_body }}</pre>
-        </div>
-
-        <div v-if="message.attachments?.length" class="border-t border-line px-5 py-4 sm:px-7">
-          <h2 class="mb-3 text-sm font-medium">{{ t('mail.view.attachments') }}</h2>
-          <div class="flex flex-wrap gap-2">
-            <button
-              v-for="attachment in message.attachments"
-              :key="attachment.id"
-              type="button"
-              class="flex items-center gap-2 rounded-full border border-line bg-page px-3 py-1.5 text-xs text-content-2 transition-colors hover:border-primary hover:text-primary"
-              :title="t('mail.view.download')"
-              @click="download(attachment.id, attachment.file_name)"
-            >
-              <svg class="h-3.5 w-3.5" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round">
-                <path d="M21.44 11.05l-9.19 9.19a6 6 0 0 1-8.49-8.49l9.19-9.19a4 4 0 0 1 5.66 5.66l-9.2 9.19a2 2 0 0 1-2.83-2.83l8.49-8.48" />
-              </svg>
-              {{ attachment.file_name }}
-              <span class="text-content-3">({{ formatBytes(attachment.file_size) }})</span>
-            </button>
-          </div>
         </div>
       </template>
     </section>

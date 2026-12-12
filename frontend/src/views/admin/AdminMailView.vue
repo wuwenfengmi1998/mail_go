@@ -2,13 +2,13 @@
 import { onMounted, ref } from 'vue'
 import { useI18n } from 'vue-i18n'
 import { RouterLink, useRoute } from 'vue-router'
-import { downloadAdminAttachment, getMail } from '@/api/admin'
+import { getMail } from '@/api/admin'
 import type { MessageDetail } from '@/api/types'
 import AuthBadges from '@/components/common/AuthBadges.vue'
 import PageHeader from '@/components/common/PageHeader.vue'
+import MailAttachments from '@/components/mail/MailAttachments.vue'
 import { useSiteStore } from '@/stores/site'
-import { saveBlob } from '@/utils/download'
-import { folderLabel, formatBytes, formatDateTime } from '@/utils/format'
+import { folderLabel, formatDateTime } from '@/utils/format'
 
 const { t, locale } = useI18n()
 const route = useRoute()
@@ -29,14 +29,6 @@ onMounted(async () => {
   }
 })
 
-async function download(id: number, filename: string) {
-  try {
-    const blob = await downloadAdminAttachment(id)
-    saveBlob(blob, filename)
-  } catch (err) {
-    error.value = err instanceof Error ? err.message : t('common.network')
-  }
-}
 </script>
 
 <template>
@@ -77,6 +69,13 @@ async function download(id: number, filename: string) {
         <AuthBadges :message="message" />
       </div>
 
+      <MailAttachments
+        v-if="message.attachments?.length"
+        :attachments="message.attachments"
+        admin
+        class="mt-4 rounded-xl border border-line p-4"
+      />
+
       <div class="mt-4">
         <div v-if="message.html_body" class="overflow-hidden rounded-xl border border-line">
           <iframe
@@ -88,22 +87,6 @@ async function download(id: number, filename: string) {
           />
         </div>
         <pre v-else class="whitespace-pre-wrap rounded-xl border border-line p-4 font-sans text-sm leading-7">{{ message.text_body }}</pre>
-      </div>
-
-      <div v-if="message.attachments?.length" class="mt-5">
-        <h2 class="mb-2 text-sm font-medium">{{ t('admin.mails.attachments') }}</h2>
-        <div class="flex flex-wrap gap-2">
-          <button
-            v-for="attachment in message.attachments"
-            :key="attachment.id"
-            type="button"
-            class="flex items-center gap-2 rounded-full border border-line bg-page px-3 py-1.5 text-xs text-content-2 transition-colors hover:border-primary hover:text-primary"
-            @click="download(attachment.id, attachment.file_name)"
-          >
-            📎 {{ attachment.file_name }}
-            <span class="text-content-3">({{ formatBytes(attachment.file_size) }})</span>
-          </button>
-        </div>
       </div>
     </template>
   </section>

@@ -37,6 +37,14 @@ export default {
     next: '下一页',
     last: '末页',
     empty: '暂无数据',
+    lightbox: {
+      title: '图片预览',
+      close: '关闭',
+      previous: '上一张',
+      next: '下一张',
+      imageAlt: '第 {index} 张图片',
+      loadFailed: '图片加载失败',
+    },
   },
   header: {
     admin: '管理后台',
@@ -130,6 +138,7 @@ export default {
       to: '收件人：',
       cc: '抄送：',
       attachments: '附件',
+      previewHint: '点击图片查看大图',
       download: '下载附件',
       authWarning: '未通过发件人验证，发件人可能被伪造',
       authPass: '通过',

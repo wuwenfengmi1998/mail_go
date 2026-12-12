@@ -215,6 +215,7 @@ func (ws *WebServer) registerRoutes() {
 		authed.POST("/messages/:id/read", mailHandler.MarkRead)
 		authed.POST("/messages", mailHandler.DoSend)
 		authed.GET("/attachments/:id", mailHandler.DownloadAttachment)
+		authed.GET("/attachments/:id/preview", mailHandler.PreviewAttachment)
 
 		admin := authed.Group("/admin")
 		admin.Use(middleware.AdminMiddleware())
@@ -238,6 +239,7 @@ func (ws *WebServer) registerRoutes() {
 			admin.GET("/mails", adminHandler.ListMails)
 			admin.GET("/mails/:id", adminHandler.AdminViewMail)
 			admin.GET("/attachments/:id", adminHandler.AdminDownloadAttachment)
+			admin.GET("/attachments/:id/preview", adminHandler.AdminPreviewAttachment)
 
 			admin.GET("/outbound", adminHandler.ListOutbound)
 			admin.POST("/outbound/:id/retry", adminHandler.RetryOutbound)

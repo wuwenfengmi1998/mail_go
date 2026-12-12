@@ -37,6 +37,14 @@ export default {
     next: 'Next',
     last: 'Last',
     empty: 'No data',
+    lightbox: {
+      title: 'Image preview',
+      close: 'Close',
+      previous: 'Previous',
+      next: 'Next',
+      imageAlt: 'Image {index}',
+      loadFailed: 'Failed to load image',
+    },
   },
   header: {
     admin: 'Admin',
@@ -130,6 +138,7 @@ export default {
       to: 'To: ',
       cc: 'Cc: ',
       attachments: 'Attachments',
+      previewHint: 'Click an image to preview',
       download: 'Download attachment',
       authWarning: 'Sender authentication failed; the sender may be forged',
       authPass: 'Pass',
