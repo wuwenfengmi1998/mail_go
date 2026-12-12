@@ -15,6 +15,7 @@ import (
 	"mail_go/config"
 	"mail_go/internal/connhub"
 	"mail_go/internal/db"
+	"mail_go/internal/forwarding"
 	"mail_go/internal/imap_server"
 	"mail_go/internal/mailauth"
 	"mail_go/internal/mailutil"
@@ -46,6 +47,8 @@ type SMTPServer struct {
 	tlsLoader *tlsutil.Loader
 	hub       *connhub.Hub
 	pusher    imap_server.Pusher // 本地投递成功推送（IMAP 新邮件），可空
+	// forwarder 用户转发规则执行器（本地投递成功后触发）。
+	forwarder *forwarding.Forwarder
 	// authVerifier 入站 SPF/DKIM/DMARC 校验器；inbound_auth=off 时为 nil。
 	authVerifier *mailauth.Verifier
 }
@@ -54,6 +57,11 @@ type SMTPServer struct {
 // when TLS is not configured.
 func NewSMTPServer(cfg config.SMTPConfig, stores *store.Stores, attStorage *storage.AttachmentStorage, ob *outbound.Manager, tlsLoader *tlsutil.Loader, banCfg config.BanConfig, hub *connhub.Hub, pusher imap_server.Pusher) *SMTPServer {
 	srv := &SMTPServer{stores: stores, storage: attStorage, outbound: ob, cfg: cfg, banCfg: banCfg, tlsLoader: tlsLoader, hub: hub, pusher: pusher}
+	var enqueuer forwarding.Enqueuer
+	if ob != nil {
+		enqueuer = ob
+	}
+	srv.forwarder = forwarding.NewForwarder(stores, attStorage, enqueuer, pusher)
 	switch strings.ToLower(strings.TrimSpace(cfg.InboundAuth)) {
 	case config.InboundAuthOff:
 		// 显式关闭，不创建校验器
@@ -409,6 +417,7 @@ func (s *smtpSession) Data(r io.Reader) error {
 	// Local recipients: deliver to INBOX.
 	localDelivered := 0
 	storedByUser := make(map[uint]int64, len(charged))
+	forwardedUsers := make(map[uint]bool, len(s.localRcpts))
 	for _, rcpt := range s.localRcpts {
 		if _, reserved := rcptUser[rcpt]; attTotal > 0 && !reserved {
 			// 预扣阶段未覆盖的收件人（当时不存在）：跳过，避免绕过配额
@@ -431,6 +440,10 @@ func (s *smtpSession) Data(r io.Reader) error {
 		// 本地投递成功 → IMAP 新邮件推送（IDLE 客户端实时收到通知）
 		if pusher := s.backend.server.pusher; pusher != nil && msg != nil {
 			pusher.PushNewMessage(user.Username+"@"+user.Domain.Name, msg)
+		}
+		if forwarder := s.backend.server.forwarder; forwarder != nil && !forwardedUsers[user.ID] {
+			forwardedUsers[user.ID] = true
+			forwarder.Dispatch(user, forwardingMessage(parsed, data))
 		}
 	}
 	// 配额对账：退还预扣量中未真正落库的部分（收件人被删、落库失败、
@@ -589,6 +602,34 @@ func attachmentSize(parsed *parsedSMTPMessage) int64 {
 		total += int64(len(att.data))
 	}
 	return total
+}
+
+// forwardingMessage 把 SMTP 解析结果转换为转发模块使用的消息结构。
+func forwardingMessage(parsed *parsedSMTPMessage, data []byte) forwarding.Message {
+	attachments := make([]forwarding.Attachment, 0, len(parsed.attachments))
+	for _, att := range parsed.attachments {
+		attachments = append(attachments, forwarding.Attachment{
+			FileName:    att.fileName,
+			ContentType: att.contentType,
+			Data:        att.data,
+		})
+	}
+	return forwarding.Message{
+		MessageID:   parsed.messageID,
+		FromAddr:    parsed.fromAddr,
+		ToAddr:      parsed.toAddr,
+		CcAddr:      parsed.ccAddr,
+		Subject:     parsed.subject,
+		TextBody:    parsed.textBody,
+		HtmlBody:    parsed.htmlBody,
+		Date:        parsed.date,
+		RawData:     data,
+		AuthSPF:     parsed.authSPF,
+		AuthDKIM:    parsed.authDKIM,
+		AuthDMARC:   parsed.authDMARC,
+		AuthDetail:  parsed.authDetail,
+		Attachments: attachments,
+	}
 }
 
 // reserveLocalQuota 为本地收件人预扣附件配额（TryReserveQuota 原子预扣，

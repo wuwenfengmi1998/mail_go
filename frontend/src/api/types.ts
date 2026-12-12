@@ -37,6 +37,12 @@ export interface User {
   created_at: string
 }
 
+export interface ForwardingRule {
+  id: number
+  match_subject: string
+  recipients: string[]
+}
+
 export interface Folder {
   name: string
   special_use: string

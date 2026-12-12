@@ -14,6 +14,7 @@ import (
 	"time"
 
 	"mail_go/internal/db"
+	"mail_go/internal/forwarding"
 	"mail_go/internal/imap_server"
 	"mail_go/internal/outbound"
 	"mail_go/internal/storage"
@@ -123,13 +124,21 @@ type MailHandler struct {
 	svc *imap_server.MailboxService
 	// pusher 邮件状态变化推送（IMAP 客户端实时同步），可空
 	pusher imap_server.Pusher
+	// forwarder 用户转发规则执行器（本地投递成功后触发），可空。
+	forwarder *forwarding.Forwarder
 	// authServID 本地提交写入 Authentication-Results 时使用的 authserv-id。
 	authServID string
 }
 
 // NewMailHandler creates a new MailHandler.
 func NewMailHandler(stores *store.Stores, attStorage *storage.AttachmentStorage, ob *outbound.Manager, svc *imap_server.MailboxService, pusher imap_server.Pusher, authServID string) *MailHandler {
-	return &MailHandler{stores: stores, storage: attStorage, outbound: ob, svc: svc, pusher: pusher, authServID: authServID}
+	h := &MailHandler{stores: stores, storage: attStorage, outbound: ob, svc: svc, pusher: pusher, authServID: authServID}
+	var enqueuer forwarding.Enqueuer
+	if ob != nil {
+		enqueuer = ob
+	}
+	h.forwarder = forwarding.NewForwarder(stores, attStorage, enqueuer, pusher)
+	return h
 }
 
 type folderDTO struct {
@@ -647,6 +656,7 @@ func (h *MailHandler) DoSend(c *gin.Context) {
 		}
 	}
 
+	forwardedLocal := make(map[uint]bool, len(localUsers))
 	for _, rcptUser := range localUsers {
 		inboxMsg := &db.Message{
 			UserID:    rcptUser.ID,
@@ -672,6 +682,29 @@ func (h *MailHandler) DoSend(c *gin.Context) {
 		}
 		if h.pusher != nil {
 			h.pusher.PushNewMessage(rcptUser.Username+"@"+rcptUser.Domain.Name, inboxMsg)
+		}
+		if h.forwarder != nil && !forwardedLocal[rcptUser.ID] {
+			forwardedLocal[rcptUser.ID] = true
+			fwdAttachments := make([]forwarding.Attachment, 0, len(attachments))
+			for _, att := range attachments {
+				fwdAttachments = append(fwdAttachments, forwarding.Attachment{
+					FileName:    att.filename,
+					ContentType: att.contentType,
+					Data:        att.data,
+				})
+			}
+			h.forwarder.Dispatch(rcptUser, forwarding.Message{
+				MessageID:   messageID,
+				FromAddr:    fromAddr,
+				ToAddr:      to,
+				CcAddr:      cc,
+				Subject:     subject,
+				TextBody:    body,
+				HtmlBody:    htmlBody,
+				Date:        now,
+				RawData:     []byte(rawMessage),
+				Attachments: fwdAttachments,
+			})
 		}
 	}
 

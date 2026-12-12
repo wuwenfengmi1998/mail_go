@@ -165,6 +165,7 @@ func (ws *WebServer) registerRoutes() {
 	timezone := displayTimezoneName(ws.cfg)
 	authHandler := handlers.NewAuthHandler(ws.stores, ws.authCfg, ws.banCfg, timezone)
 	mailHandler := handlers.NewMailHandler(ws.stores, ws.storage, ws.outbound, imap_server.NewMailboxService(ws.stores), ws.pusher, ws.smtpDomain)
+	forwardingHandler := handlers.NewForwardingHandler(ws.stores)
 	adminHandler := handlers.NewAdminHandler(ws.stores, ws.storage, filepath.Join(ws.storageCfg.BaseDir, "tls", "domains"), ws.caddyDataDir, ws.outbound, ws.cfg.ProtocolLogKeepDays, ws.hub, webTZ)
 
 	ws.engine.Use(middleware.SecurityHeaders())
@@ -204,6 +205,8 @@ func (ws *WebServer) registerRoutes() {
 		authed.GET("/me", authHandler.Me)
 		authed.PUT("/me/password", authHandler.UpdatePassword)
 		authed.PUT("/me/language", authHandler.UpdateLanguage)
+		authed.GET("/me/forwarding-rules", forwardingHandler.List)
+		authed.PUT("/me/forwarding-rules", forwardingHandler.Replace)
 
 		authed.GET("/folders", mailHandler.Folders)
 		authed.GET("/recipients", mailHandler.Recipients)

@@ -12,6 +12,7 @@ import (
 	"mail_go/config"
 	"mail_go/internal/db"
 	dkimgen "mail_go/internal/dkim"
+	"mail_go/internal/forwarding"
 	"mail_go/internal/mailauth"
 	"mail_go/internal/storage"
 	"mail_go/internal/store"
@@ -96,7 +97,7 @@ func TestSaveMessagePersistsAttachments(t *testing.T) {
 	if err != nil {
 		t.Fatalf("open sqlite: %v", err)
 	}
-	if err := gdb.AutoMigrate(&db.User{}, &db.Domain{}, &db.Message{}, &db.Attachment{}, &db.BanEntry{}, &db.OutboundMessage{}, &db.ProtocolLog{}); err != nil {
+	if err := gdb.AutoMigrate(&db.User{}, &db.Domain{}, &db.Message{}, &db.Attachment{}, &db.BanEntry{}, &db.OutboundMessage{}, &db.ProtocolLog{}, &db.ForwardingRule{}); err != nil {
 		t.Fatalf("migrate: %v", err)
 	}
 	stores := store.NewStores(gdb)
@@ -153,7 +154,7 @@ func TestSessionLoggingRecordsAuthFailure(t *testing.T) {
 	if err != nil {
 		t.Fatalf("open sqlite: %v", err)
 	}
-	if err := gdb.AutoMigrate(&db.User{}, &db.Domain{}, &db.Message{}, &db.Attachment{}, &db.BanEntry{}, &db.OutboundMessage{}, &db.ProtocolLog{}); err != nil {
+	if err := gdb.AutoMigrate(&db.User{}, &db.Domain{}, &db.Message{}, &db.Attachment{}, &db.BanEntry{}, &db.OutboundMessage{}, &db.ProtocolLog{}, &db.ForwardingRule{}); err != nil {
 		t.Fatalf("migrate: %v", err)
 	}
 	stores := store.NewStores(gdb)
@@ -209,7 +210,7 @@ func TestSessionLoggingRecordsDelivery(t *testing.T) {
 	if err != nil {
 		t.Fatalf("open sqlite: %v", err)
 	}
-	if err := gdb.AutoMigrate(&db.User{}, &db.Domain{}, &db.Message{}, &db.Attachment{}, &db.BanEntry{}, &db.OutboundMessage{}, &db.ProtocolLog{}); err != nil {
+	if err := gdb.AutoMigrate(&db.User{}, &db.Domain{}, &db.Message{}, &db.Attachment{}, &db.BanEntry{}, &db.OutboundMessage{}, &db.ProtocolLog{}, &db.ForwardingRule{}); err != nil {
 		t.Fatalf("migrate: %v", err)
 	}
 	stores := store.NewStores(gdb)
@@ -251,7 +252,7 @@ func newQuotaTestSession(t *testing.T, quotaBytes, usedBytes int64) (*smtpSessio
 	if err != nil {
 		t.Fatalf("open sqlite: %v", err)
 	}
-	if err := gdb.AutoMigrate(&db.User{}, &db.Domain{}, &db.Message{}, &db.Attachment{}, &db.BanEntry{}, &db.OutboundMessage{}, &db.ProtocolLog{}); err != nil {
+	if err := gdb.AutoMigrate(&db.User{}, &db.Domain{}, &db.Message{}, &db.Attachment{}, &db.BanEntry{}, &db.OutboundMessage{}, &db.ProtocolLog{}, &db.ForwardingRule{}); err != nil {
 		t.Fatalf("migrate: %v", err)
 	}
 	stores := store.NewStores(gdb)
@@ -477,5 +478,62 @@ func TestAuthenticatedSubmissionAddsAuthenticationResults(t *testing.T) {
 	}
 	if !bytes.Contains([]byte(sent[0].RawData), []byte("dkim=pass")) {
 		t.Fatalf("sent copy missing Authentication-Results:\n%s", sent[0].RawData)
+	}
+}
+
+type testEnqueuer struct {
+	enabled bool
+	calls   []struct {
+		from string
+		to   string
+		raw  []byte
+	}
+}
+
+func (e *testEnqueuer) Enabled() bool { return e.enabled }
+
+func (e *testEnqueuer) Enqueue(_ *db.User, from, to string, raw []byte) (*db.OutboundMessage, error) {
+	e.calls = append(e.calls, struct {
+		from string
+		to   string
+		raw  []byte
+	}{from: from, to: to, raw: raw})
+	return &db.OutboundMessage{}, nil
+}
+
+// TestInboundDataTriggersForwardingRule 验证 SMTP 入站本地投递成功后，
+// 命中规则的邮件进入外发队列并带 Resent-From 头。
+func TestInboundDataTriggersForwardingRule(t *testing.T) {
+	sess, stores, attStorage, user := newQuotaTestSession(t, 1<<20, 0)
+	sess.from = "sender@remote.test"
+	if _, err := stores.Forwarding.ReplaceForUser(user.ID, []db.ForwardingRule{
+		{MatchSubject: "invoice", Recipients: []string{"dest@remote.test"}},
+	}); err != nil {
+		t.Fatalf("create rule: %v", err)
+	}
+	enqueuer := &testEnqueuer{enabled: true}
+	sess.backend.server.forwarder = forwarding.NewForwarder(stores, attStorage, enqueuer, nil)
+
+	raw := []byte("From: sender@remote.test\r\n" +
+		"To: alice@example.com\r\n" +
+		"Subject: Monthly Invoice\r\n" +
+		"\r\n" +
+		"hello forwarding\r\n")
+	if err := sess.Data(bytes.NewReader(raw)); err != nil {
+		t.Fatalf("Data: %v", err)
+	}
+	if len(enqueuer.calls) != 1 {
+		t.Fatalf("enqueue calls = %d, want 1", len(enqueuer.calls))
+	}
+	call := enqueuer.calls[0]
+	if call.from != "alice@example.com" || call.to != "dest@remote.test" {
+		t.Fatalf("envelope = %s -> %s", call.from, call.to)
+	}
+	if !bytes.Contains(call.raw, []byte("Resent-From: alice@example.com")) ||
+		!bytes.Contains(call.raw, []byte("X-MailGo-Forwarded: 1")) {
+		t.Fatalf("forwarded raw missing Resent/loop headers:\n%s", call.raw)
+	}
+	if !bytes.Contains(call.raw, []byte("hello forwarding")) {
+		t.Fatalf("forwarded raw lost body:\n%s", call.raw)
 	}
 }

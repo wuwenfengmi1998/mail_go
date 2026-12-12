@@ -16,7 +16,7 @@ import (
 )
 
 var (
-	fromDSN = flag.String("from", "/srv/mail_go/mail.db", "SQLite 数据库路径")
+	fromDSN  = flag.String("from", "/srv/mail_go/mail.db", "SQLite 数据库路径")
 	mysqlDSN = flag.String("dsn", "", "MySQL DSN（目标库，需已创建 mailgo 库与用户）")
 )
 
@@ -83,6 +83,28 @@ func main() {
 		log.Fatalf("写 users: %v", err)
 	}
 	log.Printf("users: %d", len(users))
+
+	// ---- forwarding_rules（旧版源库可能没有该表）----
+	var forwardingWant int64 = -1
+	var fwdTableCount int64
+	sdb.Raw("SELECT COUNT(*) FROM sqlite_master WHERE type='table' AND name='forwarding_rules'").Scan(&fwdTableCount)
+	if fwdTableCount > 0 {
+		var rules []db.ForwardingRule
+		if err := sdb.Order("id").Find(&rules).Error; err != nil {
+			log.Fatalf("读 forwarding_rules: %v", err)
+		}
+		for i := range rules {
+			rules[i].CreatedAt = rules[i].CreatedAt.UTC()
+			rules[i].UpdatedAt = rules[i].UpdatedAt.UTC()
+		}
+		if err := mw.Create(&rules).Error; err != nil {
+			log.Fatalf("写 forwarding_rules: %v", err)
+		}
+		forwardingWant = int64(len(rules))
+		log.Printf("forwarding_rules: %d", len(rules))
+	} else {
+		log.Println("forwarding_rules: 源库无此表，跳过")
+	}
 
 	// ---- messages ----
 	var msgs []db.Message
@@ -247,6 +269,9 @@ func main() {
 	}
 	check("domains", int64(len(domains)))
 	check("users", int64(len(users)))
+	if forwardingWant >= 0 {
+		check("forwarding_rules", forwardingWant)
+	}
 	check("messages", int64(len(msgs)))
 	check("attachments", int64(len(atts)))
 	check("outbound_messages", int64(len(outs)))

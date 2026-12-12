@@ -237,3 +237,21 @@ type MailboxState struct {
 func (MailboxState) TableName() string {
 	return "mailbox_states"
 }
+
+// ForwardingRule 是用户配置的邮件转发规则：投递到收件箱的邮件按标题
+// 关键字匹配（空关键字匹配全部），转发到多个接收地址。
+type ForwardingRule struct {
+	ID     uint `gorm:"primaryKey" json:"id"`
+	UserID uint `gorm:"index;not null" json:"user_id"`
+	// MatchSubject 为空表示全部转发；否则按包含关键字、忽略大小写匹配。
+	MatchSubject string `gorm:"size:255" json:"match_subject"`
+	// Recipients 以 JSON 数组存储，元素为规范化后的邮箱地址。
+	Recipients []string  `gorm:"serializer:json;type:text;not null" json:"recipients"`
+	CreatedAt  time.Time `json:"created_at"`
+	UpdatedAt  time.Time `json:"updated_at"`
+}
+
+// TableName specifies the table name for ForwardingRule.
+func (ForwardingRule) TableName() string {
+	return "forwarding_rules"
+}

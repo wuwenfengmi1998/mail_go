@@ -160,9 +160,14 @@ func (s *userStoreGorm) Update(user *db.User) error {
 	return s.db.Save(user).Error
 }
 
-// Delete removes a user by ID (soft delete if supported, hard delete otherwise).
+// Delete removes a user by ID and cleans up their forwarding rules.
 func (s *userStoreGorm) Delete(id uint) error {
-	return s.db.Delete(&db.User{}, id).Error
+	return s.db.Transaction(func(tx *gorm.DB) error {
+		if err := tx.Where("user_id = ?", id).Delete(&db.ForwardingRule{}).Error; err != nil {
+			return err
+		}
+		return tx.Delete(&db.User{}, id).Error
+	})
 }
 
 // List retrieves a paginated list of users for a given domain.

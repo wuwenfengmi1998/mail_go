@@ -336,6 +336,17 @@ var en = map[string]string{
 	"恢复失败":                    "Restore failed",
 	"清空文件夹失败: %v":             "Failed to empty folder: %v",
 
+	// ---------- 邮件转发规则（forwarding.go） ----------
+	"加载转发规则失败: %v":           "Failed to load forwarding rules: %v",
+	"保存转发规则失败: %v":           "Failed to save forwarding rules: %v",
+	"转发规则无效":                 "Invalid forwarding rule",
+	"转发规则数量超出限制（最多 %d 条）":    "Too many forwarding rules (maximum %d)",
+	"转发标题过长（最多 %d 个字符）":      "Forwarding subject match is too long (maximum %d characters)",
+	"转发接收地址无效: %s":           "Invalid forwarding recipient address: %s",
+	"不能转发到自己的邮箱":             "You cannot forward mail to your own address",
+	"请至少填写一个转发接收地址":          "Please enter at least one forwarding recipient",
+	"单条转发规则的接收地址过多（最多 %d 个）": "Too many recipients in one forwarding rule (maximum %d)",
+
 	// ---------- 管理操作错误（admin.go） ----------
 	"无效的连接ID":       "Invalid connection ID",
 	"连接不存在或已断开":     "Connection does not exist or is disconnected",
@@ -714,6 +725,17 @@ var ja = map[string]string{
 	"删除失败":                    "削除に失敗しました",
 	"恢复失败":                    "復元に失敗しました",
 	"清空文件夹失败: %v":             "フォルダを空にできませんでした: %v",
+
+	// ---------- メール転送ルール（forwarding.go） ----------
+	"加载转发规则失败: %v":           "転送ルールの読み込みに失敗しました: %v",
+	"保存转发规则失败: %v":           "転送ルールの保存に失敗しました: %v",
+	"转发规则无效":                 "転送ルールが無効です",
+	"转发规则数量超出限制（最多 %d 条）":    "転送ルールが多すぎます（最大 %d 件）",
+	"转发标题过长（最多 %d 个字符）":      "転送の件名一致文字列が長すぎます（最大 %d 文字）",
+	"转发接收地址无效: %s":           "転送先アドレスが無効です: %s",
+	"不能转发到自己的邮箱":             "自分のメールアドレスには転送できません",
+	"请至少填写一个转发接收地址":          "転送先アドレスを少なくとも 1 つ入力してください",
+	"单条转发规则的接收地址过多（最多 %d 个）": "1 つの転送ルールの転送先が多すぎます（最大 %d 件）",
 
 	// ---------- 管理操作错误（admin.go） ----------
 	"无效的连接ID":       "無効な接続 ID",

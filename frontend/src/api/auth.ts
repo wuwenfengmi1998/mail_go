@@ -1,5 +1,5 @@
 import { request, type BanInfo } from './http'
-import type { SiteConfig, User } from './types'
+import type { ForwardingRule, SiteConfig, User } from './types'
 
 export interface LoginResponse {
   user: User
@@ -55,5 +55,27 @@ export function updateLanguage(language: string): Promise<void> {
   return request<void>('/me/language', {
     method: 'PUT',
     body: JSON.stringify({ language }),
+  })
+}
+
+export interface ForwardingRuleInput {
+  match_subject: string
+  recipients: string[]
+}
+
+export interface ForwardingRulesResponse {
+  items: ForwardingRule[]
+}
+
+export function getForwardingRules(): Promise<ForwardingRulesResponse> {
+  return request<ForwardingRulesResponse>('/me/forwarding-rules')
+}
+
+export function updateForwardingRules(
+  rules: ForwardingRuleInput[],
+): Promise<ForwardingRulesResponse> {
+  return request<ForwardingRulesResponse>('/me/forwarding-rules', {
+    method: 'PUT',
+    body: JSON.stringify({ rules }),
   })
 }

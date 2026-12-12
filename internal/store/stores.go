@@ -17,6 +17,7 @@ type Stores struct {
 	ProtocolLogs ProtocolLogStore
 	MailboxState MailboxStateStore
 	Mailboxes    MailboxStore
+	Forwarding   ForwardingStore
 }
 
 // NewStores creates a new Stores instance with all GORM-backed implementations.
@@ -31,6 +32,7 @@ func NewStores(database *gorm.DB) *Stores {
 		ProtocolLogs: newProtocolLogStore(database),
 		MailboxState: newMailboxStateStore(database),
 		Mailboxes:    newMailboxStore(database),
+		Forwarding:   newForwardingStore(database),
 	}
 }
 
@@ -43,3 +45,4 @@ var _ = db.BanEntry{}
 var _ = db.ProtocolLog{}
 var _ = db.MailboxState{}
 var _ = db.Mailbox{}
+var _ = db.ForwardingRule{}
