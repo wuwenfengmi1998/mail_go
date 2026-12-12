@@ -1,5 +1,5 @@
 <script setup lang="ts">
-import { onMounted, ref } from 'vue'
+import { computed, onMounted, ref } from 'vue'
 import { useI18n } from 'vue-i18n'
 import { RouterLink, useRoute } from 'vue-router'
 import { getMail } from '@/api/admin'
@@ -9,6 +9,7 @@ import PageHeader from '@/components/common/PageHeader.vue'
 import MailAttachments from '@/components/mail/MailAttachments.vue'
 import { useSiteStore } from '@/stores/site'
 import { folderLabel, formatDateTime } from '@/utils/format'
+import { emailSrcdoc } from '@/utils/mailHtml'
 
 const { t, locale } = useI18n()
 const route = useRoute()
@@ -17,6 +18,10 @@ const site = useSiteStore()
 const message = ref<MessageDetail | null>(null)
 const loading = ref(false)
 const error = ref('')
+
+const frameHtml = computed(() =>
+  message.value?.html_body ? emailSrcdoc(message.value.html_body) : '',
+)
 
 onMounted(async () => {
   loading.value = true
@@ -81,8 +86,8 @@ onMounted(async () => {
           <iframe
             class="w-full bg-white"
             style="min-height: 420px"
-            :srcdoc="message.html_body"
-            sandbox="allow-same-origin"
+            :srcdoc="frameHtml"
+            sandbox="allow-same-origin allow-popups allow-popups-to-escape-sandbox"
             referrerpolicy="no-referrer"
           />
         </div>

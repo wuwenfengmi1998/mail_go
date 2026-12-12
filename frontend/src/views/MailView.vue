@@ -1,5 +1,5 @@
 <script setup lang="ts">
-import { onMounted, ref } from 'vue'
+import { computed, onMounted, ref } from 'vue'
 import { useI18n } from 'vue-i18n'
 import { useRoute, useRouter } from 'vue-router'
 import { deleteMessage, getMessage, purgeMessage, restoreMessage } from '@/api/mail'
@@ -12,6 +12,7 @@ import MailAttachments from '@/components/mail/MailAttachments.vue'
 import { useFoldersStore } from '@/stores/folders'
 import { useSiteStore } from '@/stores/site'
 import { folderLabel, formatDateTime } from '@/utils/format'
+import { emailSrcdoc } from '@/utils/mailHtml'
 
 const { t, locale } = useI18n()
 const route = useRoute()
@@ -24,6 +25,10 @@ const loading = ref(false)
 const error = ref('')
 const busy = ref(false)
 const frame = ref<HTMLIFrameElement | null>(null)
+
+const frameHtml = computed(() =>
+  message.value?.html_body ? emailSrcdoc(message.value.html_body) : '',
+)
 
 interface DialogState {
   open: boolean
@@ -207,8 +212,8 @@ function resizeFrame() {
             <iframe
               ref="frame"
               class="w-full bg-white"
-              :srcdoc="message.html_body"
-              sandbox="allow-same-origin"
+              :srcdoc="frameHtml"
+              sandbox="allow-same-origin allow-popups allow-popups-to-escape-sandbox"
               referrerpolicy="no-referrer"
               @load="resizeFrame"
             />
