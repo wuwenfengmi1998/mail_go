@@ -286,7 +286,7 @@ function displayAddress(message: MessageSummary): string {
 <template>
   <MailLayout>
     <section class="flex min-h-[calc(100vh-9.5rem)] flex-col overflow-hidden rounded-2xl bg-surface shadow-sm ring-1 ring-line">
-      <header class="flex flex-wrap items-center gap-2 border-b border-line px-4 py-3 sm:px-5">
+      <header class="relative z-10 flex shrink-0 flex-wrap items-center gap-2 border-b border-line px-4 py-3 sm:px-5">
         <h1 class="mr-auto text-base font-semibold">{{ title }}</h1>
         <div class="flex h-8 w-40 items-center gap-2 rounded-full border border-line bg-page px-3 sm:w-56">
           <svg class="h-3.5 w-3.5 text-content-3" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round">
@@ -314,7 +314,7 @@ function displayAddress(message: MessageSummary): string {
         </button>
       </header>
 
-      <div class="flex flex-wrap items-center gap-3 border-b border-line px-4 py-2.5 text-sm sm:px-5">
+      <div class="relative z-10 flex shrink-0 flex-wrap items-center gap-3 border-b border-line px-4 py-2.5 text-sm sm:px-5">
         <label class="flex cursor-pointer select-none items-center gap-2 text-xs text-content-2">
           <input
             type="checkbox"
@@ -379,7 +379,7 @@ function displayAddress(message: MessageSummary): string {
 
       <EmptyState
         v-else-if="!filtered.length"
-        class="flex-1"
+        class="min-h-0 flex-1"
         :icon="isTrash ? '🗑' : isJunk ? '🚫' : '📭'"
         :text="t('folders.noMessages')"
       />

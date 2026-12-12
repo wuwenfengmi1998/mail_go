@@ -86,59 +86,61 @@ function cancel() {
 </script>
 
 <template>
-  <div
-    v-if="open"
-    class="fixed inset-0 z-[70] flex items-center justify-center bg-black/60 p-4"
-    @click.self="cancel"
-    @keydown.esc.prevent="cancel"
-  >
-    <form
-      role="dialog"
-      aria-modal="true"
-      :aria-label="title"
-      class="w-full max-w-sm rounded-2xl bg-surface p-6 shadow-lg"
-      @submit.prevent="submit"
+  <Teleport to="body">
+    <div
+      v-if="open"
+      class="fixed inset-0 z-[70] flex items-center justify-center bg-black/60 p-4"
+      @click.self="cancel"
+      @keydown.esc.prevent="cancel"
     >
-      <h2 class="text-base font-semibold">{{ title }}</h2>
-
-      <label class="mt-4 block text-xs font-medium text-content-2" for="folder-name">
-        {{ t('folders.name') }}
-      </label>
-      <input
-        id="folder-name"
-        ref="input"
-        v-model="name"
-        type="text"
-        :placeholder="t('folders.namePlaceholder')"
-        class="mt-1.5 h-10 w-full rounded-lg border border-line bg-page px-3 text-sm outline-none transition-colors focus:border-primary"
-        :disabled="busy"
-        maxlength="64"
-      />
-
-      <p
-        v-if="localError || error"
-        class="mt-3 rounded-lg bg-red-500/10 px-3 py-2 text-xs text-red-500 dark:text-red-400"
+      <form
+        role="dialog"
+        aria-modal="true"
+        :aria-label="title"
+        class="w-full max-w-sm rounded-2xl bg-surface p-6 shadow-lg"
+        @submit.prevent="submit"
       >
-        {{ localError || error }}
-      </p>
+        <h2 class="text-base font-semibold">{{ title }}</h2>
 
-      <div class="mt-6 flex justify-end gap-2">
-        <button
-          type="button"
+        <label class="mt-4 block text-xs font-medium text-content-2" for="folder-name">
+          {{ t('folders.name') }}
+        </label>
+        <input
+          id="folder-name"
+          ref="input"
+          v-model="name"
+          type="text"
+          :placeholder="t('folders.namePlaceholder')"
+          class="mt-1.5 h-10 w-full rounded-lg border border-line bg-page px-3 text-sm outline-none transition-colors focus:border-primary"
           :disabled="busy"
-          class="h-9 rounded-full border border-line px-4 text-sm text-content-2 transition-colors hover:border-primary hover:text-primary disabled:cursor-not-allowed disabled:opacity-60"
-          @click="cancel"
+          maxlength="64"
+        />
+
+        <p
+          v-if="localError || error"
+          class="mt-3 rounded-lg bg-red-500/10 px-3 py-2 text-xs text-red-500 dark:text-red-400"
         >
-          {{ t('common.cancel') }}
-        </button>
-        <button
-          type="submit"
-          :disabled="busy"
-          class="h-9 rounded-full bg-primary px-5 text-sm font-medium text-on-primary transition-colors hover:bg-primary-hover disabled:cursor-not-allowed disabled:opacity-60"
-        >
-          {{ busy ? t('common.submitting') : confirmLabel }}
-        </button>
-      </div>
-    </form>
-  </div>
+          {{ localError || error }}
+        </p>
+
+        <div class="mt-6 flex justify-end gap-2">
+          <button
+            type="button"
+            :disabled="busy"
+            class="h-9 rounded-full border border-line px-4 text-sm text-content-2 transition-colors hover:border-primary hover:text-primary disabled:cursor-not-allowed disabled:opacity-60"
+            @click="cancel"
+          >
+            {{ t('common.cancel') }}
+          </button>
+          <button
+            type="submit"
+            :disabled="busy"
+            class="h-9 rounded-full bg-primary px-5 text-sm font-medium text-on-primary transition-colors hover:bg-primary-hover disabled:cursor-not-allowed disabled:opacity-60"
+          >
+            {{ busy ? t('common.submitting') : confirmLabel }}
+          </button>
+        </div>
+      </form>
+    </div>
+  </Teleport>
 </template>
