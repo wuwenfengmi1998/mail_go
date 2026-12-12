@@ -1,5 +1,5 @@
 <script setup lang="ts">
-import { computed, ref, watch } from 'vue'
+import { computed, onUnmounted, ref, watch } from 'vue'
 import { useI18n } from 'vue-i18n'
 import { useRoute, useRouter } from 'vue-router'
 import { deleteMessage, emptyFolder, getMessages, moveMessages, restoreMessage } from '@/api/mail'
@@ -11,6 +11,7 @@ import UserAvatar from '@/components/common/UserAvatar.vue'
 import MailLayout from '@/components/layout/MailLayout.vue'
 import FolderPickerDialog from '@/components/mail/FolderPickerDialog.vue'
 import { useFoldersStore } from '@/stores/folders'
+import { useLiveStore } from '@/stores/live'
 import { useSiteStore } from '@/stores/site'
 import { folderLabel, formatShortDate } from '@/utils/format'
 
@@ -21,6 +22,7 @@ const route = useRoute()
 const router = useRouter()
 const site = useSiteStore()
 const folders = useFoldersStore()
+const live = useLiveStore()
 
 const messages = ref<MessageSummary[]>([])
 const total = ref(0)
@@ -87,18 +89,37 @@ const moveTargetIds = ref<number[]>([])
 const moveBusy = ref(false)
 const moveError = ref('')
 
-async function load() {
-  loading.value = true
-  error.value = ''
-  selected.value = new Set()
+let loadRequest = 0
+
+// silent 用于 SSE 触发的后台刷新：不显示骨架屏、不清空选中项。
+async function load(silent = false) {
+  const request = ++loadRequest
+  if (!silent) {
+    loading.value = true
+    selected.value = new Set()
+  }
   try {
     const response = await getMessages(folderName.value, page.value, PAGE_SIZE)
+    if (request !== loadRequest) {
+      return
+    }
     messages.value = response.items
     total.value = response.total
+    error.value = ''
+    if (silent && selected.value.size) {
+      const available = new Set(response.items.map((message) => message.id))
+      selected.value = new Set(
+        Array.from(selected.value).filter((id) => available.has(id)),
+      )
+    }
   } catch (err) {
-    error.value = err instanceof Error ? err.message : t('common.network')
+    if (request === loadRequest && !silent) {
+      error.value = err instanceof Error ? err.message : t('common.network')
+    }
   } finally {
-    loading.value = false
+    if (request === loadRequest && !silent) {
+      loading.value = false
+    }
   }
 }
 
@@ -119,6 +140,28 @@ watch(
   },
   { immediate: true },
 )
+
+let liveTimer: ReturnType<typeof setTimeout> | undefined
+
+// SSE 事件到达后静默刷新当前列表；防抖合并短时间内的多条事件。
+watch(
+  () => live.revision,
+  () => {
+    if (liveTimer) {
+      clearTimeout(liveTimer)
+    }
+    liveTimer = setTimeout(() => {
+      liveTimer = undefined
+      void load(true)
+    }, 200)
+  },
+)
+
+onUnmounted(() => {
+  if (liveTimer) {
+    clearTimeout(liveTimer)
+  }
+})
 
 function onFilterInput() {
   selected.value = new Set()
@@ -304,7 +347,7 @@ function displayAddress(message: MessageSummary): string {
         <button
           type="button"
           class="flex h-8 items-center gap-1.5 rounded-full border border-line px-3 text-xs text-content-2 transition-colors hover:border-primary hover:text-primary"
-          @click="load"
+          @click="load()"
         >
           <svg class="h-3.5 w-3.5" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round">
             <polyline points="23 4 23 10 17 10" />

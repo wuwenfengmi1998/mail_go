@@ -19,6 +19,7 @@ import (
 	"mail_go/config"
 	"mail_go/internal/connhub"
 	"mail_go/internal/db"
+	"mail_go/internal/events"
 	"mail_go/internal/imap_server"
 	"mail_go/internal/outbound"
 	"mail_go/internal/pop3_server"
@@ -252,9 +253,13 @@ func main() {
 
 	// 6. 连接注册中心（后台「当前连接」页 + IMAP 新邮件推送）
 	connHub := connhub.New()
+	// Web SSE 实时推送中心（新邮件/已读/删除）；与 IMAP 推送共用事件源。
+	webEvents := events.NewHub()
 
 	// 7. Start IMAP server（先于 SMTP 创建，SMTP 投递成功时通知其推送）
 	imapSrv := imap_server.NewIMAPServer(cfg.IMAP, stores, imapTLS, cfg.Ban, connHub, attStorage)
+	// 邮件状态变化同时推送给 IMAP 会话与浏览器（SSE）。
+	pusher := imap_server.MultiPusher{imapSrv, webEvents}
 	go func() {
 		if err := imapSrv.Start(); err != nil {
 			log.Printf("IMAP 服务启动失败: %v", err)
@@ -270,7 +275,7 @@ func main() {
 	}
 
 	// 8. Start SMTP server（本地投递成功后触发 IMAP 新邮件推送）
-	smtpSrv := smtp_server.NewSMTPServer(cfg.SMTP, stores, attStorage, outboundMgr, smtpTLS, cfg.Ban, connHub, imapSrv)
+	smtpSrv := smtp_server.NewSMTPServer(cfg.SMTP, stores, attStorage, outboundMgr, smtpTLS, cfg.Ban, connHub, pusher)
 	go func() {
 		if err := smtpSrv.Start(); err != nil {
 			log.Printf("SMTP 服务启动失败: %v", err)
@@ -291,7 +296,7 @@ func main() {
 	}
 
 	// 9. Start POP3 server
-	pop3Srv := pop3_server.NewPOP3Server(cfg.POP3, stores, pop3TLS, cfg.Ban, connHub, imapSrv, attStorage)
+	pop3Srv := pop3_server.NewPOP3Server(cfg.POP3, stores, pop3TLS, cfg.Ban, connHub, pusher, attStorage)
 	go func() {
 		if err := pop3Srv.Start(); err != nil {
 			log.Printf("POP3 服务启动失败: %v", err)
@@ -307,7 +312,7 @@ func main() {
 	}
 
 	// 10. Start Web server（本地写信投递成功后同样触发 IMAP 新邮件推送）
-	webServer, err := web.NewWebServer(cfg.Web, stores, attStorage, cfg.Storage, cfg.Auth, cfg.Ban, cfg.Caddy, outboundMgr, connHub, imapSrv, cfg.SMTP.Domain)
+	webServer, err := web.NewWebServer(cfg.Web, stores, attStorage, cfg.Storage, cfg.Auth, cfg.Ban, cfg.Caddy, outboundMgr, connHub, pusher, webEvents, cfg.SMTP.Domain)
 	if err != nil {
 		log.Fatalf("Web 服务初始化失败: %v", err)
 	}

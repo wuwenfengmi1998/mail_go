@@ -14,6 +14,7 @@ import (
 
 	"mail_go/config"
 	"mail_go/internal/connhub"
+	"mail_go/internal/events"
 	"mail_go/internal/imap_server"
 	"mail_go/internal/outbound"
 	"mail_go/internal/storage"
@@ -47,6 +48,8 @@ type WebServer struct {
 	spaIndex []byte
 	// pusher 邮件状态变化推送（IMAP 客户端实时同步），可空
 	pusher imap_server.Pusher
+	// eventHub 是 Web SSE 实时推送中心，可空。
+	eventHub *events.Hub
 	// smtpDomain 是入站校验器使用的 authserv-id。
 	smtpDomain string
 }
@@ -97,7 +100,7 @@ func displayTimezoneName(cfg config.WebConfig) string {
 
 // NewWebServer creates a new WebServer, initializes the Gin engine,
 // configures sessions, middleware, and registers all routes.
-func NewWebServer(cfg config.WebConfig, stores *store.Stores, attStorage *storage.AttachmentStorage, storageCfg config.StorageConfig, authCfg config.AuthConfig, banCfg config.BanConfig, caddyCfg config.CaddyConfig, ob *outbound.Manager, hub *connhub.Hub, pusher imap_server.Pusher, smtpDomain string) (*WebServer, error) {
+func NewWebServer(cfg config.WebConfig, stores *store.Stores, attStorage *storage.AttachmentStorage, storageCfg config.StorageConfig, authCfg config.AuthConfig, banCfg config.BanConfig, caddyCfg config.CaddyConfig, ob *outbound.Manager, hub *connhub.Hub, pusher imap_server.Pusher, eventHub *events.Hub, smtpDomain string) (*WebServer, error) {
 	if err := config.ValidateSecretKey(cfg.SecretKey); err != nil {
 		return nil, err
 	}
@@ -153,6 +156,7 @@ func NewWebServer(cfg config.WebConfig, stores *store.Stores, attStorage *storag
 		spaBuilt:     indexErr == nil,
 		spaIndex:     indexData,
 		pusher:       pusher,
+		eventHub:     eventHub,
 		smtpDomain:   smtpDomain,
 	}
 
@@ -168,6 +172,7 @@ func (ws *WebServer) registerRoutes() {
 	forwardingHandler := handlers.NewForwardingHandler(ws.stores)
 	autoReplyHandler := handlers.NewAutoReplyHandler(ws.stores, webTZ)
 	autoClassifyHandler := handlers.NewAutoClassifyHandler(ws.stores)
+	eventHandler := handlers.NewEventHandler(ws.eventHub)
 	adminHandler := handlers.NewAdminHandler(ws.stores, ws.storage, filepath.Join(ws.storageCfg.BaseDir, "tls", "domains"), ws.caddyDataDir, ws.outbound, ws.cfg.ProtocolLogKeepDays, ws.hub, webTZ)
 
 	ws.engine.Use(middleware.SecurityHeaders())
@@ -205,6 +210,7 @@ func (ws *WebServer) registerRoutes() {
 	{
 		authed.POST("/auth/logout", authHandler.Logout)
 		authed.GET("/me", authHandler.Me)
+		authed.GET("/events", eventHandler.Stream)
 		authed.PUT("/me/password", authHandler.UpdatePassword)
 		authed.PUT("/me/language", authHandler.UpdateLanguage)
 		authed.GET("/me/forwarding-rules", forwardingHandler.List)
