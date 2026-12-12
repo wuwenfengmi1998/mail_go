@@ -12,6 +12,7 @@ import {
 import QuotaBar from '@/components/common/QuotaBar.vue'
 import UserAvatar from '@/components/common/UserAvatar.vue'
 import MailLayout from '@/components/layout/MailLayout.vue'
+import AutoReplyRules from '@/components/settings/AutoReplyRules.vue'
 import { applyUserLanguage, setLocale } from '@/i18n'
 import { useAuthStore } from '@/stores/auth'
 import { formatBytes } from '@/utils/format'
@@ -358,6 +359,8 @@ async function changePassword() {
           <p class="text-xs text-content-3">{{ t('mail.settings.forwardingOutboundHint') }}</p>
         </div>
       </section>
+
+      <AutoReplyRules />
 
       <section class="rounded-2xl bg-surface p-6 shadow-sm ring-1 ring-line">
         <h2 class="mb-5 text-base font-semibold">{{ t('mail.settings.password') }}</h2>

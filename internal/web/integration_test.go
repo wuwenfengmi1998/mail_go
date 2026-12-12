@@ -262,3 +262,33 @@ func TestForwardingRulesAPIRoute(t *testing.T) {
 		t.Fatalf("GET forwarding rules status=%d body=%s", resp.StatusCode, body)
 	}
 }
+
+// TestAutoReplyRulesAPIRoute 验证自动回复规则接口已注册，并返回过期标记。
+func TestAutoReplyRulesAPIRoute(t *testing.T) {
+	ws, _ := newTestWebServer(t, "0123456789abcdef0123456789abcdef")
+	srv := httptest.NewServer(ws.Handler())
+	defer srv.Close()
+
+	client := loginClient(t, srv, "alice@example.com", "test-password-123")
+	past := time.Now().AddDate(0, 0, -2).Format("2006-01-02")
+	body := `{"rules":[{"match_subject":"过期规则","text_content":"旧内容","html_content":"","permanent":false,"start_date":"` +
+		past + `","end_date":"` + past + `"}]}`
+	resp := apiRequest(t, client, http.MethodPut, srv.URL+"/api/me/auto-reply-rules",
+		strings.NewReader(body), "application/json")
+	putBody, _ := io.ReadAll(resp.Body)
+	resp.Body.Close()
+	if resp.StatusCode != http.StatusOK {
+		t.Fatalf("PUT auto-reply rules status=%d body=%s", resp.StatusCode, putBody)
+	}
+	if !strings.Contains(string(putBody), `"expired":true`) {
+		t.Fatalf("PUT response missing expired flag: %s", putBody)
+	}
+
+	resp = apiRequest(t, client, http.MethodGet, srv.URL+"/api/me/auto-reply-rules", nil, "")
+	getBody, _ := io.ReadAll(resp.Body)
+	resp.Body.Close()
+	if resp.StatusCode != http.StatusOK || !strings.Contains(string(getBody), `"match_subject":"过期规则"`) ||
+		!strings.Contains(string(getBody), `"expired":true`) {
+		t.Fatalf("GET auto-reply rules status=%d body=%s", resp.StatusCode, getBody)
+	}
+}

@@ -347,6 +347,19 @@ var en = map[string]string{
 	"请至少填写一个转发接收地址":          "Please enter at least one forwarding recipient",
 	"单条转发规则的接收地址过多（最多 %d 个）": "Too many recipients in one forwarding rule (maximum %d)",
 
+	// ---------- 自动回复规则（auto_reply.go / autoreply） ----------
+	"自动回复":                  "Auto-Reply",
+	"加载自动回复规则失败: %v":        "Failed to load auto-reply rules: %v",
+	"保存自动回复规则失败: %v":        "Failed to save auto-reply rules: %v",
+	"自动回复规则无效":              "Invalid auto-reply rule",
+	"自动回复规则数量超出限制（最多 %d 条）": "Too many auto-reply rules (maximum %d)",
+	"自动回复标题过长（最多 %d 个字符）":   "Auto-reply subject match is too long (maximum %d characters)",
+	"自动回复内容不能为空":            "Auto-reply content cannot be empty",
+	"自动回复内容过长（最多 %d KB）":    "Auto-reply content is too long (maximum %d KB)",
+	"请选择开始日期和结束日期":          "Please select both start and end dates",
+	"自动回复日期无效":              "Invalid auto-reply date",
+	"开始日期不能晚于结束日期":          "The start date cannot be later than the end date",
+
 	// ---------- 管理操作错误（admin.go） ----------
 	"无效的连接ID":       "Invalid connection ID",
 	"连接不存在或已断开":     "Connection does not exist or is disconnected",
@@ -736,6 +749,19 @@ var ja = map[string]string{
 	"不能转发到自己的邮箱":             "自分のメールアドレスには転送できません",
 	"请至少填写一个转发接收地址":          "転送先アドレスを少なくとも 1 つ入力してください",
 	"单条转发规则的接收地址过多（最多 %d 个）": "1 つの転送ルールの転送先が多すぎます（最大 %d 件）",
+
+	// ---------- 自動返信ルール（auto_reply.go / autoreply） ----------
+	"自动回复":                  "自動返信",
+	"加载自动回复规则失败: %v":        "自動返信ルールの読み込みに失敗しました: %v",
+	"保存自动回复规则失败: %v":        "自動返信ルールの保存に失敗しました: %v",
+	"自动回复规则无效":              "自動返信ルールが無効です",
+	"自动回复规则数量超出限制（最多 %d 条）": "自動返信ルールが多すぎます（最大 %d 件）",
+	"自动回复标题过长（最多 %d 个字符）":   "自動返信の件名一致文字列が長すぎます（最大 %d 文字）",
+	"自动回复内容不能为空":            "自動返信の内容を入力してください",
+	"自动回复内容过长（最多 %d KB）":    "自動返信の内容が長すぎます（最大 %d KB）",
+	"请选择开始日期和结束日期":          "開始日と終了日を選択してください",
+	"自动回复日期无效":              "自動返信の日付が無効です",
+	"开始日期不能晚于结束日期":          "開始日は終了日より後にできません",
 
 	// ---------- 管理操作错误（admin.go） ----------
 	"无效的连接ID":       "無効な接続 ID",

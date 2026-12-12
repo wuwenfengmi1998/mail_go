@@ -1,5 +1,5 @@
 import { request, type BanInfo } from './http'
-import type { ForwardingRule, SiteConfig, User } from './types'
+import type { AutoReplyRule, ForwardingRule, SiteConfig, User } from './types'
 
 export interface LoginResponse {
   user: User
@@ -75,6 +75,32 @@ export function updateForwardingRules(
   rules: ForwardingRuleInput[],
 ): Promise<ForwardingRulesResponse> {
   return request<ForwardingRulesResponse>('/me/forwarding-rules', {
+    method: 'PUT',
+    body: JSON.stringify({ rules }),
+  })
+}
+
+export interface AutoReplyRuleInput {
+  match_subject: string
+  text_content: string
+  html_content: string
+  permanent: boolean
+  start_date: string
+  end_date: string
+}
+
+export interface AutoReplyRulesResponse {
+  items: AutoReplyRule[]
+}
+
+export function getAutoReplyRules(): Promise<AutoReplyRulesResponse> {
+  return request<AutoReplyRulesResponse>('/me/auto-reply-rules')
+}
+
+export function updateAutoReplyRules(
+  rules: AutoReplyRuleInput[],
+): Promise<AutoReplyRulesResponse> {
+  return request<AutoReplyRulesResponse>('/me/auto-reply-rules', {
     method: 'PUT',
     body: JSON.stringify({ rules }),
   })

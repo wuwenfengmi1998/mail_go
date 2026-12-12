@@ -13,6 +13,7 @@ import (
 	"strings"
 	"time"
 
+	"mail_go/internal/autoreply"
 	"mail_go/internal/db"
 	"mail_go/internal/forwarding"
 	"mail_go/internal/imap_server"
@@ -126,6 +127,8 @@ type MailHandler struct {
 	pusher imap_server.Pusher
 	// forwarder 用户转发规则执行器（本地投递成功后触发），可空。
 	forwarder *forwarding.Forwarder
+	// autoReplier 用户自动回复规则执行器（本地投递成功后触发），可空。
+	autoReplier *autoreply.Dispatcher
 	// authServID 本地提交写入 Authentication-Results 时使用的 authserv-id。
 	authServID string
 }
@@ -138,6 +141,7 @@ func NewMailHandler(stores *store.Stores, attStorage *storage.AttachmentStorage,
 		enqueuer = ob
 	}
 	h.forwarder = forwarding.NewForwarder(stores, attStorage, enqueuer, pusher)
+	h.autoReplier = autoreply.NewDispatcher(stores, enqueuer, pusher)
 	return h
 }
 
@@ -657,6 +661,7 @@ func (h *MailHandler) DoSend(c *gin.Context) {
 	}
 
 	forwardedLocal := make(map[uint]bool, len(localUsers))
+	autoRepliedLocal := make(map[uint]bool, len(localUsers))
 	for _, rcptUser := range localUsers {
 		inboxMsg := &db.Message{
 			UserID:    rcptUser.ID,
@@ -704,6 +709,15 @@ func (h *MailHandler) DoSend(c *gin.Context) {
 				Date:        now,
 				RawData:     []byte(rawMessage),
 				Attachments: fwdAttachments,
+			})
+		}
+		if h.autoReplier != nil && !autoRepliedLocal[rcptUser.ID] {
+			autoRepliedLocal[rcptUser.ID] = true
+			h.autoReplier.Dispatch(rcptUser, autoreply.Message{
+				EnvelopeFrom: fromAddr,
+				Subject:      subject,
+				MessageID:    messageID,
+				RawData:      []byte(rawMessage),
 			})
 		}
 	}

@@ -10,6 +10,7 @@ import (
 	"time"
 
 	"mail_go/config"
+	"mail_go/internal/autoreply"
 	"mail_go/internal/db"
 	dkimgen "mail_go/internal/dkim"
 	"mail_go/internal/forwarding"
@@ -97,7 +98,7 @@ func TestSaveMessagePersistsAttachments(t *testing.T) {
 	if err != nil {
 		t.Fatalf("open sqlite: %v", err)
 	}
-	if err := gdb.AutoMigrate(&db.User{}, &db.Domain{}, &db.Message{}, &db.Attachment{}, &db.BanEntry{}, &db.OutboundMessage{}, &db.ProtocolLog{}, &db.ForwardingRule{}); err != nil {
+	if err := gdb.AutoMigrate(&db.User{}, &db.Domain{}, &db.Message{}, &db.Attachment{}, &db.BanEntry{}, &db.OutboundMessage{}, &db.ProtocolLog{}, &db.ForwardingRule{}, &db.AutoReplyRule{}); err != nil {
 		t.Fatalf("migrate: %v", err)
 	}
 	stores := store.NewStores(gdb)
@@ -154,7 +155,7 @@ func TestSessionLoggingRecordsAuthFailure(t *testing.T) {
 	if err != nil {
 		t.Fatalf("open sqlite: %v", err)
 	}
-	if err := gdb.AutoMigrate(&db.User{}, &db.Domain{}, &db.Message{}, &db.Attachment{}, &db.BanEntry{}, &db.OutboundMessage{}, &db.ProtocolLog{}, &db.ForwardingRule{}); err != nil {
+	if err := gdb.AutoMigrate(&db.User{}, &db.Domain{}, &db.Message{}, &db.Attachment{}, &db.BanEntry{}, &db.OutboundMessage{}, &db.ProtocolLog{}, &db.ForwardingRule{}, &db.AutoReplyRule{}); err != nil {
 		t.Fatalf("migrate: %v", err)
 	}
 	stores := store.NewStores(gdb)
@@ -210,7 +211,7 @@ func TestSessionLoggingRecordsDelivery(t *testing.T) {
 	if err != nil {
 		t.Fatalf("open sqlite: %v", err)
 	}
-	if err := gdb.AutoMigrate(&db.User{}, &db.Domain{}, &db.Message{}, &db.Attachment{}, &db.BanEntry{}, &db.OutboundMessage{}, &db.ProtocolLog{}, &db.ForwardingRule{}); err != nil {
+	if err := gdb.AutoMigrate(&db.User{}, &db.Domain{}, &db.Message{}, &db.Attachment{}, &db.BanEntry{}, &db.OutboundMessage{}, &db.ProtocolLog{}, &db.ForwardingRule{}, &db.AutoReplyRule{}); err != nil {
 		t.Fatalf("migrate: %v", err)
 	}
 	stores := store.NewStores(gdb)
@@ -252,7 +253,7 @@ func newQuotaTestSession(t *testing.T, quotaBytes, usedBytes int64) (*smtpSessio
 	if err != nil {
 		t.Fatalf("open sqlite: %v", err)
 	}
-	if err := gdb.AutoMigrate(&db.User{}, &db.Domain{}, &db.Message{}, &db.Attachment{}, &db.BanEntry{}, &db.OutboundMessage{}, &db.ProtocolLog{}, &db.ForwardingRule{}); err != nil {
+	if err := gdb.AutoMigrate(&db.User{}, &db.Domain{}, &db.Message{}, &db.Attachment{}, &db.BanEntry{}, &db.OutboundMessage{}, &db.ProtocolLog{}, &db.ForwardingRule{}, &db.AutoReplyRule{}); err != nil {
 		t.Fatalf("migrate: %v", err)
 	}
 	stores := store.NewStores(gdb)
@@ -535,5 +536,49 @@ func TestInboundDataTriggersForwardingRule(t *testing.T) {
 	}
 	if !bytes.Contains(call.raw, []byte("hello forwarding")) {
 		t.Fatalf("forwarded raw lost body:\n%s", call.raw)
+	}
+}
+
+// TestInboundDataTriggersAutoReply 验证 SMTP 入站本地投递成功后，
+// 命中自动回复规则的邮件会向信封发件人发出回复。
+func TestInboundDataTriggersAutoReply(t *testing.T) {
+	sess, stores, _, user := newQuotaTestSession(t, 1<<20, 0)
+	sess.from = "sender@remote.test"
+	if _, err := stores.AutoReplies.ReplaceForUser(user.ID, []db.AutoReplyRule{
+		{MatchSubject: "hello", TextContent: "I am away."},
+	}); err != nil {
+		t.Fatalf("create rule: %v", err)
+	}
+	enqueuer := &testEnqueuer{enabled: true}
+	sess.backend.server.autoReplier = autoreply.NewDispatcher(stores, enqueuer, nil)
+
+	raw := []byte("From: sender@remote.test\r\n" +
+		"To: alice@example.com\r\n" +
+		"Subject: Hello there\r\n" +
+		"Message-ID: <incoming-autoreply@remote.test>\r\n" +
+		"\r\n" +
+		"hello autoreply\r\n")
+	if err := sess.Data(bytes.NewReader(raw)); err != nil {
+		t.Fatalf("Data: %v", err)
+	}
+	if len(enqueuer.calls) != 1 {
+		t.Fatalf("enqueue calls = %d, want 1", len(enqueuer.calls))
+	}
+	call := enqueuer.calls[0]
+	if call.from != "alice@example.com" || call.to != "sender@remote.test" {
+		t.Fatalf("envelope = %s -> %s", call.from, call.to)
+	}
+	if !bytes.Contains(call.raw, []byte("Auto-Submitted: auto-replied")) ||
+		!bytes.Contains(call.raw, []byte("X-MailGo-Auto-Reply: 1")) {
+		t.Fatalf("auto reply missing markers:\n%s", call.raw)
+	}
+
+	// 已带自动回复标记的邮件不应再次触发。
+	autoRaw := append([]byte("Auto-Submitted: auto-replied\r\n"), raw...)
+	if err := sess.Data(bytes.NewReader(autoRaw)); err != nil {
+		t.Fatalf("Data with auto header: %v", err)
+	}
+	if len(enqueuer.calls) != 1 {
+		t.Fatalf("automatic mail triggered another reply, calls = %d", len(enqueuer.calls))
 	}
 }

@@ -13,6 +13,7 @@ import (
 	"time"
 
 	"mail_go/config"
+	"mail_go/internal/autoreply"
 	"mail_go/internal/connhub"
 	"mail_go/internal/db"
 	"mail_go/internal/forwarding"
@@ -49,6 +50,8 @@ type SMTPServer struct {
 	pusher    imap_server.Pusher // 本地投递成功推送（IMAP 新邮件），可空
 	// forwarder 用户转发规则执行器（本地投递成功后触发）。
 	forwarder *forwarding.Forwarder
+	// autoReplier 用户自动回复规则执行器（本地投递成功后触发）。
+	autoReplier *autoreply.Dispatcher
 	// authVerifier 入站 SPF/DKIM/DMARC 校验器；inbound_auth=off 时为 nil。
 	authVerifier *mailauth.Verifier
 }
@@ -62,6 +65,7 @@ func NewSMTPServer(cfg config.SMTPConfig, stores *store.Stores, attStorage *stor
 		enqueuer = ob
 	}
 	srv.forwarder = forwarding.NewForwarder(stores, attStorage, enqueuer, pusher)
+	srv.autoReplier = autoreply.NewDispatcher(stores, enqueuer, pusher)
 	switch strings.ToLower(strings.TrimSpace(cfg.InboundAuth)) {
 	case config.InboundAuthOff:
 		// 显式关闭，不创建校验器
@@ -418,6 +422,7 @@ func (s *smtpSession) Data(r io.Reader) error {
 	localDelivered := 0
 	storedByUser := make(map[uint]int64, len(charged))
 	forwardedUsers := make(map[uint]bool, len(s.localRcpts))
+	autoRepliedUsers := make(map[uint]bool, len(s.localRcpts))
 	for _, rcpt := range s.localRcpts {
 		if _, reserved := rcptUser[rcpt]; attTotal > 0 && !reserved {
 			// 预扣阶段未覆盖的收件人（当时不存在）：跳过，避免绕过配额
@@ -444,6 +449,15 @@ func (s *smtpSession) Data(r io.Reader) error {
 		if forwarder := s.backend.server.forwarder; forwarder != nil && !forwardedUsers[user.ID] {
 			forwardedUsers[user.ID] = true
 			forwarder.Dispatch(user, forwardingMessage(parsed, data))
+		}
+		if replier := s.backend.server.autoReplier; replier != nil && !autoRepliedUsers[user.ID] {
+			autoRepliedUsers[user.ID] = true
+			replier.Dispatch(user, autoreply.Message{
+				EnvelopeFrom: s.from,
+				Subject:      parsed.subject,
+				MessageID:    parsed.messageID,
+				RawData:      data,
+			})
 		}
 	}
 	// 配额对账：退还预扣量中未真正落库的部分（收件人被删、落库失败、

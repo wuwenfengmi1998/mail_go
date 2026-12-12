@@ -255,3 +255,25 @@ type ForwardingRule struct {
 func (ForwardingRule) TableName() string {
 	return "forwarding_rules"
 }
+
+// AutoReplyRule 是用户配置的自动回复规则：收到邮件时按标题关键字匹配
+// （空关键字匹配全部），在有效期内自动给对方回复。
+type AutoReplyRule struct {
+	ID     uint `gorm:"primaryKey" json:"id"`
+	UserID uint `gorm:"index;not null" json:"user_id"`
+	// MatchSubject 为空表示匹配全部邮件；否则按包含关键字、忽略大小写匹配。
+	MatchSubject string `gorm:"size:255" json:"match_subject"`
+	// TextContent 是纯文本回退内容；HtmlContent 是富文本内容。
+	TextContent string `gorm:"type:mediumtext" json:"text_content"`
+	HtmlContent string `gorm:"type:mediumtext" json:"html_content"`
+	// StartAt / EndAt 为空表示永久有效；否则为日期段（含首尾日期）。
+	StartAt   *time.Time `json:"start_at"`
+	EndAt     *time.Time `json:"end_at"`
+	CreatedAt time.Time  `json:"created_at"`
+	UpdatedAt time.Time  `json:"updated_at"`
+}
+
+// TableName specifies the table name for AutoReplyRule.
+func (AutoReplyRule) TableName() string {
+	return "auto_reply_rules"
+}

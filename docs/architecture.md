@@ -721,3 +721,4 @@ graph LR
 | 8 | POP3 协议实现范围 | 实现 USER/PASS/STAT/LIST/RETR/DELE/NOOP/RSET/QUIT 基本命令，不支持 APOP/UIDL | pop3_server |
 | 9 | 首次启动 admin 账户的默认密码 | `admin`（首次登录后强制修改，或 /admin 页面提示修改） | main.go |
 | 10 | Windows 上是否支持 Unix Socket | 不支持，Windows 下 `web.listen` 仅支持 TCP 端口格式 `:8080` | config, web server |
+| 11 | 是否支持自动回复？ | 已支持：用户按标题关键字与有效期（永久/日期段）配置多条规则，HTML 富文本内容；过期规则标注并不再触发，外部走外发队列、本站直接投递，带防循环标记 | smtp_server, web, autoreply |

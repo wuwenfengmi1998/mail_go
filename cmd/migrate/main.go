@@ -106,6 +106,36 @@ func main() {
 		log.Println("forwarding_rules: 源库无此表，跳过")
 	}
 
+	// ---- auto_reply_rules（旧版源库可能没有该表）----
+	var autoReplyWant int64 = -1
+	var arTableCount int64
+	sdb.Raw("SELECT COUNT(*) FROM sqlite_master WHERE type='table' AND name='auto_reply_rules'").Scan(&arTableCount)
+	if arTableCount > 0 {
+		var rules []db.AutoReplyRule
+		if err := sdb.Order("id").Find(&rules).Error; err != nil {
+			log.Fatalf("读 auto_reply_rules: %v", err)
+		}
+		for i := range rules {
+			if rules[i].StartAt != nil {
+				t := rules[i].StartAt.UTC()
+				rules[i].StartAt = &t
+			}
+			if rules[i].EndAt != nil {
+				t := rules[i].EndAt.UTC()
+				rules[i].EndAt = &t
+			}
+			rules[i].CreatedAt = rules[i].CreatedAt.UTC()
+			rules[i].UpdatedAt = rules[i].UpdatedAt.UTC()
+		}
+		if err := mw.Create(&rules).Error; err != nil {
+			log.Fatalf("写 auto_reply_rules: %v", err)
+		}
+		autoReplyWant = int64(len(rules))
+		log.Printf("auto_reply_rules: %d", len(rules))
+	} else {
+		log.Println("auto_reply_rules: 源库无此表，跳过")
+	}
+
 	// ---- messages ----
 	var msgs []db.Message
 	if err := sdb.Order("id").Find(&msgs).Error; err != nil {
@@ -271,6 +301,9 @@ func main() {
 	check("users", int64(len(users)))
 	if forwardingWant >= 0 {
 		check("forwarding_rules", forwardingWant)
+	}
+	if autoReplyWant >= 0 {
+		check("auto_reply_rules", autoReplyWant)
 	}
 	check("messages", int64(len(msgs)))
 	check("attachments", int64(len(atts)))

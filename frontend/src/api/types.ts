@@ -43,6 +43,19 @@ export interface ForwardingRule {
   recipients: string[]
 }
 
+export interface AutoReplyRule {
+  id: number
+  match_subject: string
+  text_content: string
+  html_content: string
+  permanent: boolean
+  start_date: string
+  end_date: string
+  expired: boolean
+  not_started: boolean
+  active: boolean
+}
+
 export interface Folder {
   name: string
   special_use: string
