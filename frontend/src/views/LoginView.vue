@@ -235,7 +235,9 @@ void site.load()
       </div>
     </main>
 
-    <footer class="flex items-center justify-center gap-5 border-t border-line px-4 py-3">
+    <footer
+      class="flex flex-wrap items-center justify-center gap-x-5 gap-y-2 border-t border-line px-4 py-3"
+    >
       <ThemeSwitcher />
       <LanguageSwitcher />
     </footer>

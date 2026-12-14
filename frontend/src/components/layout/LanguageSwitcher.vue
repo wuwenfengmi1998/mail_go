@@ -36,8 +36,8 @@ function onChange(event: Event) {
 </script>
 
 <template>
-  <div class="flex items-center gap-1.5 text-xs">
-    <span class="text-content-3">{{ t('language.title') }}</span>
+  <div class="flex shrink-0 items-center gap-1.5 text-xs">
+    <span class="whitespace-nowrap text-content-3">{{ t('language.title') }}</span>
     <select
       :value="locale"
       class="h-6 rounded-full border border-line bg-surface px-2 text-xs text-content-2 outline-none transition-colors hover:border-primary hover:text-primary"
