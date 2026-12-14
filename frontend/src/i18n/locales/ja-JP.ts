@@ -221,6 +221,8 @@ export default {
       quota: '添付容量',
       remove: '削除',
       sendSuccess: 'メールを送信しました',
+      replyingTo: '返信中：{name}',
+      replyAttribution: '{date}、{sender} のメッセージ：',
     },
     settings: {
       title: '設定',

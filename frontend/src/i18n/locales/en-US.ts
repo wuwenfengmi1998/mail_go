@@ -221,6 +221,8 @@ export default {
       quota: 'Attachment quota',
       remove: 'Remove',
       sendSuccess: 'Message sent',
+      replyingTo: 'Replying to: {name}',
+      replyAttribution: 'On {date}, {sender} wrote:',
     },
     settings: {
       title: 'Settings',

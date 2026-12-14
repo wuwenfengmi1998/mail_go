@@ -37,6 +37,7 @@ func TestBuildOutgoingMessageBlocksHeaderInjection(t *testing.T) {
 		"body",
 		"",
 		nil,
+		replyHeaders{},
 	)
 
 	// 注入的头不允许以独立头形式出现
@@ -64,7 +65,7 @@ func TestBuildOutgoingMessageAttFilenameInjection(t *testing.T) {
 		{filename: "evil.png\r\nBcc: victim@evil.com", contentType: "image/png", data: []byte("x")},
 		{filename: `quote".png`, contentType: "image/png", data: []byte("x")},
 	}
-	_, raw := buildOutgoingMessage("a@b.com", "c@d.com", "", "t", "body", "", atts)
+	_, raw := buildOutgoingMessage("a@b.com", "c@d.com", "", "t", "body", "", atts, replyHeaders{})
 
 	lines := strings.Split(raw, "\r\n")
 	for _, line := range lines {
@@ -81,7 +82,7 @@ func TestBuildOutgoingMessageAttFilenameInjection(t *testing.T) {
 }
 
 func TestBuildOutgoingMessageEncodesNonASCIISubject(t *testing.T) {
-	_, raw := buildOutgoingMessage("a@b.com", "c@d.com", "", "中文主题测试", "body", "", nil)
+	_, raw := buildOutgoingMessage("a@b.com", "c@d.com", "", "中文主题测试", "body", "", nil, replyHeaders{})
 	// 非 ASCII 主题应按 RFC 2047 编码为 =?utf-8?...?= 形式
 	if !strings.Contains(raw, "Subject: =?utf-8?") && !strings.Contains(raw, "Subject: =?UTF-8?") {
 		t.Fatalf("non-ASCII subject should be RFC 2047 encoded, got:\n%s", raw)

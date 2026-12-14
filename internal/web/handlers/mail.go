@@ -11,6 +11,7 @@ import (
 	"net/mail"
 	"path/filepath"
 	"sort"
+	"strconv"
 	"strings"
 	"time"
 
@@ -626,6 +627,25 @@ func (h *MailHandler) DoSend(c *gin.Context) {
 		return
 	}
 
+	var replyTarget *db.Message
+	if replyToID := strings.TrimSpace(c.PostForm("reply_to_id")); replyToID != "" {
+		id, err := strconv.ParseUint(replyToID, 10, 64)
+		if err != nil || id == 0 {
+			failKey(c, http.StatusBadRequest, "invalid_reply_target", "回复的原邮件无效")
+			return
+		}
+		original, err := h.stores.Mails.GetByID(uint(id))
+		if err != nil {
+			failKey(c, http.StatusNotFound, "message_not_found", "邮件不存在")
+			return
+		}
+		if original.UserID != userID {
+			failKey(c, http.StatusForbidden, "forbidden", "禁止访问")
+			return
+		}
+		replyTarget = original
+	}
+
 	form, multipartErr := c.MultipartForm()
 	attachments := make([]pendingAttachment, 0)
 	var attachmentTotal int64
@@ -687,7 +707,9 @@ func (h *MailHandler) DoSend(c *gin.Context) {
 	}
 
 	fromAddr := fmt.Sprintf("%s@%s", currentUser.Username, currentUser.Domain.Name)
-	messageID, rawMessage := buildOutgoingMessage(fromAddr, to, cc, subject, body, htmlBody, attachments)
+	messageID, rawMessage := buildOutgoingMessage(
+		fromAddr, to, cc, subject, body, htmlBody, attachments, replyHeadersFor(replyTarget),
+	)
 	now := time.Now()
 
 	allRecipients := append(parseAddressInput(to), parseAddressInput(cc)...)
@@ -854,6 +876,20 @@ func (h *MailHandler) DoSend(c *gin.Context) {
 		ledger.addStored(userID, stored)
 	}
 
+	// 回复成功后把原邮件标记为 \Answered 并推送标志变化。
+	if replyTarget != nil {
+		if err := h.stores.Mails.SetAnsweredStates([]uint{replyTarget.ID}, true); err != nil {
+			log.Printf("web: 标记原邮件已回复失败 msg=%d: %v", replyTarget.ID, err)
+		} else {
+			replyTarget.IsAnswered = true
+			if h.pusher != nil {
+				if email := userEmailOf(c); email != "" {
+					h.pusher.PushFlagsChanged(email, replyTarget.Folder, replyTarget)
+				}
+			}
+		}
+	}
+
 	created(c, gin.H{"id": msg.ID, "message_id": messageID})
 }
 
@@ -890,7 +926,7 @@ func formatContentDisposition(filename string) string {
 }
 
 // buildOutgoingMessage constructs the raw RFC 5322 message.
-func buildOutgoingMessage(from, to, cc, subject, body, htmlBody string, attachments []pendingAttachment) (messageID, raw string) {
+func buildOutgoingMessage(from, to, cc, subject, body, htmlBody string, attachments []pendingAttachment, reply replyHeaders) (messageID, raw string) {
 	now := time.Now()
 	messageID = fmt.Sprintf("<%s@mail_go>", uuid.New().String())
 
@@ -902,6 +938,12 @@ func buildOutgoingMessage(from, to, cc, subject, body, htmlBody string, attachme
 	}
 	sb.WriteString(fmt.Sprintf("Subject: %s\r\n", encodeSubject(subject)))
 	sb.WriteString(fmt.Sprintf("Message-ID: %s\r\n", messageID))
+	if reply.InReplyTo != "" {
+		sb.WriteString(fmt.Sprintf("In-Reply-To: %s\r\n", sanitizeHeaderField(reply.InReplyTo)))
+	}
+	if reply.References != "" {
+		sb.WriteString(fmt.Sprintf("References: %s\r\n", sanitizeHeaderField(reply.References)))
+	}
 	sb.WriteString(fmt.Sprintf("Date: %s\r\n", now.Format(time.RFC1123Z)))
 	sb.WriteString("MIME-Version: 1.0\r\n")
 

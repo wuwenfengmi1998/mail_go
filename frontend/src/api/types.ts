@@ -109,6 +109,7 @@ export interface MessageSummary {
 }
 
 export interface MessageDetail extends MessageSummary {
+  reply_to?: string
   text_body: string
   html_body: string
   attachments: Attachment[]

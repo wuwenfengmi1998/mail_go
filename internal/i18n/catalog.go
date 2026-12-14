@@ -310,6 +310,7 @@ var en = map[string]string{
 
 	// ---------- 邮件操作错误（mail.go） ----------
 	"请输入收件人":                  "Please enter a recipient",
+	"回复的原邮件无效":                "Invalid message to reply to",
 	"配额检查失败，请稍后重试":            "Quota check failed, please try again later",
 	"附件超出配额限制。已用 %s / 总配额 %s": "Attachments exceed the quota. Used %s / total %s",
 	"收件人 %s 邮箱配额不足，无法投递附件":    "Recipient %s has insufficient quota to receive attachments",
@@ -743,6 +744,7 @@ var ja = map[string]string{
 
 	// ---------- 邮件操作错误（mail.go） ----------
 	"请输入收件人":                  "宛先を入力してください",
+	"回复的原邮件无效":                "返信元のメールが無効です",
 	"配额检查失败，请稍后重试":            "容量チェックに失敗しました。後でもう一度お試しください",
 	"附件超出配额限制。已用 %s / 总配额 %s": "添付ファイルが容量を超えています。使用 %s / 合計 %s",
 	"收件人 %s 邮箱配额不足，无法投递附件":    "受信者 %s の容量が不足しているため添付ファイルを配信できません",

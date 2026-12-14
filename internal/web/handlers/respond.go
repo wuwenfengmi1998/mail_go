@@ -175,6 +175,7 @@ type messageDTO struct {
 	FromAddr      string          `json:"from_addr"`
 	FromName      string          `json:"from_name"`
 	FromEmail     string          `json:"from_email"`
+	ReplyTo       string          `json:"reply_to,omitempty"`
 	ToAddr        string          `json:"to_addr"`
 	ToName        string          `json:"to_name"`
 	ToEmail       string          `json:"to_email"`
@@ -228,6 +229,7 @@ func toMessageSummary(message *db.Message) messageDTO {
 
 func toMessageDetail(message *db.Message, attachments []db.Attachment, ownerUsername string) messageDTO {
 	dto := toMessageSummary(message)
+	dto.ReplyTo = extractReplyTo(message.RawData)
 	dto.TextBody = message.TextBody
 	dto.HTMLBody = message.HtmlBody
 	dto.OwnerUsername = ownerUsername

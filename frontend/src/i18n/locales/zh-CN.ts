@@ -221,6 +221,8 @@ export default {
       quota: '附件配额',
       remove: '移除',
       sendSuccess: '邮件已发送',
+      replyingTo: '正在回复：{name}',
+      replyAttribution: '在 {date}，{sender} 写道：',
     },
     settings: {
       title: '设置',

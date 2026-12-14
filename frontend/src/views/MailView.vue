@@ -65,10 +65,9 @@ function back() {
 
 function reply() {
   if (!message.value) return
-  const subject = message.value.subject ? `Re: ${message.value.subject}` : ''
   void router.push({
     name: 'compose',
-    query: { to: message.value.from_email, subject },
+    query: { reply: String(message.value.id) },
   })
 }
 
