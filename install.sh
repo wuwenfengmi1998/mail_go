@@ -241,7 +241,9 @@ do_build_install() {
     ok "构建完成: ${BUILD_OUT}"
 
     info "开始提权部署 ..."
-    exec sudo bash "$SELF" "$ROOT_PHASE_ARG"
+    # 注意: --root-phase 之后必须带子命令 install，否则入口会在 shift 后
+    # 落入无参数分支并报错退出（只传 --root-phase 无法进入部署阶段）。
+    exec sudo bash "$SELF" "$ROOT_PHASE_ARG" install
 }
 
 # ======================== 用户管理 ========================
@@ -337,6 +339,7 @@ User=${SERVICE_USER}
 Group=${SERVICE_USER}
 WorkingDirectory=${INSTALL_DIR}
 ExecStart=${INSTALL_DIR}/mail_go
+ExecReload=/bin/kill -HUP \$MAINPID
 Restart=on-failure
 RestartSec=5
 LimitNOFILE=65536
