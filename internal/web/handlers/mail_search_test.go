@@ -32,6 +32,58 @@ func searchTestURL(query string, extra map[string]string) string {
 	return "/api/search/messages"
 }
 
+func TestWebSearchSharesMatchingWithIMAP(t *testing.T) {
+	h, stores := newMailTestHandler(t)
+	r := newSearchTestRouter(h)
+
+	msg := &db.Message{
+		UserID: 1, Folder: "INBOX",
+		FromAddr: "sender@example.com", ToAddr: "alice@example.com",
+		Subject:  "HTML 邮件",
+		HtmlBody: `<style>.hidden-class { color: red }</style><p>Visible <b>SharedToken</b></p><script>menuNoise</script>`,
+		Date:     time.Now(),
+	}
+	if err := stores.Mails.Create(msg); err != nil {
+		t.Fatal(err)
+	}
+	if err := stores.Attachments.Create(&db.Attachment{
+		MessageID: msg.ID,
+		FileName:  "发票-2025.pdf",
+		FilePath:  "a/invoice.pdf",
+	}); err != nil {
+		t.Fatal(err)
+	}
+
+	totalFor := func(query string) int64 {
+		t.Helper()
+		w := httptest.NewRecorder()
+		r.ServeHTTP(w, httptest.NewRequest(http.MethodGet, searchTestURL(query, nil), nil))
+		if w.Code != http.StatusOK {
+			t.Fatalf("search %q status = %d, body=%s", query, w.Code, w.Body.String())
+		}
+		var body struct {
+			Total int64 `json:"total"`
+		}
+		if err := json.Unmarshal(w.Body.Bytes(), &body); err != nil {
+			t.Fatal(err)
+		}
+		return body.Total
+	}
+
+	if got := totalFor("SharedToken"); got != 1 {
+		t.Fatalf("visible HTML token total = %d, want 1", got)
+	}
+	if got := totalFor("发票-2025"); got != 1 {
+		t.Fatalf("attachment filename total = %d, want 1", got)
+	}
+	if got := totalFor("menuNoise"); got != 0 {
+		t.Fatalf("script content total = %d, want 0", got)
+	}
+	if got := totalFor("hidden-class"); got != 0 {
+		t.Fatalf("CSS content total = %d, want 0", got)
+	}
+}
+
 func TestWebSearchValidation(t *testing.T) {
 	h, _ := newMailTestHandler(t)
 	r := newSearchTestRouter(h)

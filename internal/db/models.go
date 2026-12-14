@@ -77,6 +77,9 @@ type Message struct {
 	AuthDetail string `gorm:"size:512" json:"auth_detail"`
 	IsRead     bool   `gorm:"default:false" json:"is_read"`
 	IsFlagged  bool   `gorm:"default:false" json:"is_flagged"`
+	// IsAnswered / IsDraft 持久化 IMAP \Answered / \Draft 系统标志。
+	IsAnswered bool `gorm:"default:false" json:"is_answered"`
+	IsDraft    bool `gorm:"default:false" json:"is_draft"`
 	// IsDeleted 持久化 IMAP \Deleted 标记（STORE +FLAGS \Deleted 写入，
 	// EXPUNGE/UID EXPUNGE 时按此删除）。此前该标记只存于内存会话
 	// （imapMailbox.deleted map），重选文件夹/重连即丢失，导致客户端

@@ -113,8 +113,9 @@ func (s *MailboxService) Select(userID uint, name string) (*imap.SelectData, err
 	}
 	flags := []imap.Flag{imap.FlagAnswered, imap.FlagFlagged, imap.FlagDeleted, imap.FlagSeen, imap.FlagDraft}
 	return &imap.SelectData{
-		Flags:          flags,
-		PermanentFlags: append(flags, imap.FlagWildcard),
+		Flags: flags,
+		// 只允许可持久化的系统标志；未实现自定义 KEYWORD，不能广告 \*。
+		PermanentFlags: flags,
 		NumMessages:    uint32(len(msgs)),
 		NumRecent:      0,
 		UIDNext:        imap.UID(maxID + 1),

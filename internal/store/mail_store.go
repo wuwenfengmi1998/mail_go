@@ -2,9 +2,7 @@ package store
 
 import (
 	"errors"
-	"strings"
 	"time"
-	"unicode"
 
 	"mail_go/internal/db"
 
@@ -31,9 +29,10 @@ type MailStore interface {
 	// SearchInboxSenders 按地址关键字查询当前用户 INBOX 中的邮件，
 	// 用于把曾经来信的发件人加入收件人补全建议。
 	SearchInboxSenders(userID uint, query string, limit int) ([]db.Message, error)
-	// SearchMessages 对当前用户的邮件执行服务端搜索：匹配主题、收发件人、
-	// 正文与附件文件名；Folder 非空时限定该文件夹，否则默认排除 Trash/Junk。
-	SearchMessages(userID uint, opts MessageSearchOptions) ([]db.Message, int64, error)
+	// ListSearchCandidates 返回当前用户搜索范围内的候选邮件（含摘要所需
+	// 正文/头字段，不含 raw_data），按日期倒序；具体匹配由 mailsearch 完成。
+	// Folder 非空时限定该文件夹，否则默认排除 Trash/Junk。
+	ListSearchCandidates(userID uint, folder string, includeTrashJunk bool) ([]db.Message, error)
 	CountByUserAndFolder(userID uint, folder string) (int64, error)
 	MaxIDByUserAndFolder(userID uint, folder string) (uint, error)
 	MarkRead(id uint) error
@@ -43,6 +42,10 @@ type MailStore interface {
 	SetReadStates(ids []uint, read bool) error
 	// SetFlaggedStates 批量设置多封邮件的星标状态（单条 UPDATE ... IN）。
 	SetFlaggedStates(ids []uint, flagged bool) error
+	// SetAnsweredStates 批量设置多封邮件的 \Answered 标记（单条 UPDATE ... IN）。
+	SetAnsweredStates(ids []uint, answered bool) error
+	// SetDraftStates 批量设置多封邮件的 \Draft 标记（单条 UPDATE ... IN）。
+	SetDraftStates(ids []uint, draft bool) error
 	MoveToFolder(id uint, folder string) error
 	// SetDeletedStates 批量设置多封邮件的 \Deleted 标记（单条 UPDATE ... IN）。
 	SetDeletedStates(ids []uint, deleted bool) error
@@ -143,6 +146,22 @@ func (s *mailStoreGorm) SetFlaggedStates(ids []uint, flagged bool) error {
 	return s.db.Model(&db.Message{}).Where("id IN ?", ids).Update("is_flagged", flagged).Error
 }
 
+// SetAnsweredStates 批量设置多封邮件的 \Answered 标记。
+func (s *mailStoreGorm) SetAnsweredStates(ids []uint, answered bool) error {
+	if len(ids) == 0 {
+		return nil
+	}
+	return s.db.Model(&db.Message{}).Where("id IN ?", ids).Update("is_answered", answered).Error
+}
+
+// SetDraftStates 批量设置多封邮件的 \Draft 标记。
+func (s *mailStoreGorm) SetDraftStates(ids []uint, draft bool) error {
+	if len(ids) == 0 {
+		return nil
+	}
+	return s.db.Model(&db.Message{}).Where("id IN ?", ids).Update("is_draft", draft).Error
+}
+
 // MoveToFolder changes the folder of a message.
 func (s *mailStoreGorm) MoveToFolder(id uint, folder string) error {
 	return s.db.Model(&db.Message{}).Where("id = ?", id).Update("folder", folder).Error
@@ -239,128 +258,28 @@ func (s *mailStoreGorm) SearchInboxSenders(userID uint, query string, limit int)
 	return messages, nil
 }
 
-// MessageSearchOptions 是服务端邮件搜索的查询条件。
-type MessageSearchOptions struct {
-	Query string
-	// Folder 为空表示跨文件夹搜索；非空时只搜索该文件夹（可为 Trash/Junk）。
-	Folder string
-	// IncludeTrashJunk 仅在跨文件夹搜索时生效：true 时也搜索 Trash 与 Junk。
-	IncludeTrashJunk bool
-	Page             int
-	Size             int
-}
-
-const maxSearchTerms = 8
-
-// ParseSearchQuery 把搜索词拆分为关键词列表：
-//   - 空白分隔，双引号（含中文弯引号）内保留空格作为短语
-//   - 去除空词，按大小写不敏感去重
-//   - 最多保留 maxSearchTerms 个关键词，避免生成过长的 SQL 条件
-func ParseSearchQuery(query string) []string {
-	var (
-		terms   []string
-		buf     strings.Builder
-		seen    = make(map[string]bool)
-		inQuote bool
-		flush   = func() {
-			term := strings.TrimSpace(buf.String())
-			buf.Reset()
-			if term == "" || len(terms) >= maxSearchTerms {
-				return
-			}
-			key := strings.ToLower(term)
-			if seen[key] {
-				return
-			}
-			seen[key] = true
-			terms = append(terms, term)
-		}
-	)
-	for _, r := range query {
-		switch {
-		case r == '"' || r == '“' || r == '”':
-			if inQuote {
-				flush()
-				inQuote = false
-			} else {
-				inQuote = true
-			}
-		case unicode.IsSpace(r) && !inQuote:
-			flush()
-		default:
-			buf.WriteRune(r)
-		}
+// ListSearchCandidates 按用户与文件夹范围加载搜索候选邮件。只查询摘要/
+// 正文所需字段，排除 raw_data 大字段；排序与列表页一致（日期倒序）。
+func (s *mailStoreGorm) ListSearchCandidates(userID uint, folder string, includeTrashJunk bool) ([]db.Message, error) {
+	q := s.db.Model(&db.Message{}).Where("messages.user_id = ?", userID)
+	if folder != "" {
+		q = q.Where("messages.folder = ?", folder)
+	} else if !includeTrashJunk {
+		q = q.Where("messages.folder NOT IN ?", []string{"Trash", "Junk"})
 	}
-	flush()
-	return terms
-}
-
-// escapeLikePattern 转义 LIKE 模式中的通配符与转义符（使用 ! 作为 ESCAPE）。
-func escapeLikePattern(value string) string {
-	return strings.NewReplacer("!", "!!", "%", "!%", "_", "!_").Replace(value)
-}
-
-// SearchMessages 实现服务端邮件搜索。多个关键词之间为 AND，同一关键词在
-// 主题、收发件人、纯文本/HTML 正文与附件文件名之间为 OR。
-// 使用 LIKE 兼容 SQLite 与 MySQL，并支持中文连续子串与 1-2 字短词。
-func (s *mailStoreGorm) SearchMessages(userID uint, opts MessageSearchOptions) ([]db.Message, int64, error) {
-	terms := ParseSearchQuery(opts.Query)
-	if len(terms) == 0 {
-		return []db.Message{}, 0, nil
-	}
-	page, size := opts.Page, opts.Size
-	if page < 1 {
-		page = 1
-	}
-	if size < 1 {
-		size = 20
-	}
-	if size > 200 {
-		size = 200
-	}
-
-	build := func() *gorm.DB {
-		q := s.db.Model(&db.Message{}).Where("messages.user_id = ?", userID)
-		if opts.Folder != "" {
-			q = q.Where("messages.folder = ?", opts.Folder)
-		} else if !opts.IncludeTrashJunk {
-			q = q.Where("messages.folder NOT IN ?", []string{"Trash", "Junk"})
-		}
-		const cond = "(messages.subject LIKE ? ESCAPE '!'" +
-			" OR messages.from_addr LIKE ? ESCAPE '!'" +
-			" OR messages.to_addr LIKE ? ESCAPE '!'" +
-			" OR messages.cc_addr LIKE ? ESCAPE '!'" +
-			" OR messages.text_body LIKE ? ESCAPE '!'" +
-			" OR messages.html_body LIKE ? ESCAPE '!'" +
-			" OR EXISTS (SELECT 1 FROM attachments WHERE attachments.message_id = messages.id AND attachments.file_name LIKE ? ESCAPE '!'))"
-		for _, term := range terms {
-			like := "%" + escapeLikePattern(term) + "%"
-			q = q.Where(cond, like, like, like, like, like, like, like)
-		}
-		return q
-	}
-
-	var total int64
-	if err := build().Count(&total).Error; err != nil {
-		return nil, 0, err
-	}
-
 	var messages []db.Message
-	offset := (page - 1) * size
-	// 搜索列表只取摘要/片段所需字段，不加载 raw_data 大字段。
-	err := build().
+	err := q.
 		Select("messages.id, messages.user_id, messages.message_id, messages.folder," +
 			" messages.from_addr, messages.to_addr, messages.cc_addr, messages.subject," +
 			" messages.text_body, messages.html_body, messages.auth_spf, messages.auth_dkim," +
 			" messages.auth_dmarc, messages.auth_detail, messages.is_read, messages.is_flagged," +
-			" messages.is_deleted, messages.date, messages.created_at").
+			" messages.is_answered, messages.is_draft, messages.is_deleted, messages.date, messages.created_at").
 		Order("messages.date DESC, messages.id DESC").
-		Offset(offset).Limit(size).
 		Find(&messages).Error
 	if err != nil {
-		return nil, 0, err
+		return nil, err
 	}
-	return messages, total, nil
+	return messages, nil
 }
 
 // normalizeRecipientSearchLimit 限制补全候选邮件数，避免一次拉取过多记录。

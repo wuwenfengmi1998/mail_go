@@ -134,7 +134,7 @@ func (s *IMAPServer) PushFlagsChanged(userEmail, mailbox string, msg *db.Message
 	hub.enqueue(sessionUpdate{fetch: &sessionFetchUpdate{
 		seq:   seq,
 		uid:   imap.UID(msg.ID),
-		flags: flagsOf(msg.IsRead, msg.IsFlagged, msg.IsDeleted),
+		flags: flagsOf(msg.IsRead, msg.IsFlagged, msg.IsDeleted, msg.IsAnswered, msg.IsDraft),
 	}}, nil)
 }
 
@@ -180,11 +180,13 @@ func (s *IMAPServer) tlsConfig() (*tls.Config, error) {
 }
 
 // imapCaps 是服务器支持的能力集：UIDPLUS（RFC 4315）提供 UID EXPUNGE、
-// COPYUID/APPENDUID 支持；MOVE 由 SessionMove 实现；IDLE/UNSELECT 在
-// IMAP4rev1 认证后由库自动广告。
+// COPYUID/APPENDUID 支持；MOVE 由 SessionMove 实现；ESEARCH（RFC 4731）
+// 提供 RETURN MIN/MAX/ALL/COUNT（不支持 SEARCHRES/SAVE，故不广告该能力）；
+// IDLE/UNSELECT 在 IMAP4rev1 认证后由库自动广告。
 var imapCaps = imap.CapSet{
 	imap.CapIMAP4rev1:   {},
 	imap.CapUIDPlus:     {},
+	imap.CapESearch:     {},
 	imap.CapMove:        {},
 	imap.CapLiteralPlus: {},
 	imap.CapChildren:    {},

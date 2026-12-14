@@ -499,7 +499,7 @@ func (s *imapSession) Fetch(w *imapserver.FetchWriter, numSet imap.NumSet, optio
 			fw.WriteUID(uid)
 		}
 		if options.Flags {
-			fw.WriteFlags(flagsOf(msg.IsRead, msg.IsFlagged, msg.IsDeleted))
+			fw.WriteFlags(flagsOf(msg.IsRead, msg.IsFlagged, msg.IsDeleted, msg.IsAnswered, msg.IsDraft))
 		}
 		if options.RFC822Size {
 			fw.WriteRFC822Size(int64(len(raw)))
@@ -544,168 +544,6 @@ func (s *imapSession) Fetch(w *imapserver.FetchWriter, numSet imap.NumSet, optio
 	return nil
 }
 
-// Search 按条件返回匹配消息的序号/UID 集合。
-func (s *imapSession) Search(kind imapserver.NumKind, criteria *imap.SearchCriteria, options *imap.SearchOptions) (*imap.SearchData, error) {
-	userID := s.currentUserID()
-	msgs, err := s.srv.stores.Mails.ListAllByUserAndFolder(userID, s.currentMailbox())
-	if err != nil {
-		return nil, err
-	}
-
-	// UID/序号范围条件依赖邮箱内的相对位置与最大 UID，不能放进
-	// matchesCriteria（只按单封邮件字段判断），在循环里先过滤。
-	maxSeq := uint32(len(msgs))
-	var maxUID uint32
-	for i := range msgs {
-		if uint32(msgs[i].ID) > maxUID {
-			maxUID = uint32(msgs[i].ID)
-		}
-	}
-
-	data := &imap.SearchData{}
-	var seqSet imap.SeqSet
-	var uidSet imap.UIDSet
-	for i := range msgs {
-		msg := &msgs[i]
-		seq := uint32(i + 1)
-		uid := imap.UID(msg.ID)
-		if !matchesNumCriteria(criteria, seq, uid, maxSeq, maxUID) {
-			continue
-		}
-		if !matchesCriteria(msg, criteria) {
-			continue
-		}
-		if kind == imapserver.NumKindSeq {
-			seqSet.AddNum(seq)
-		} else {
-			uidSet.AddNum(uid)
-		}
-	}
-	if kind == imapserver.NumKindSeq {
-		data.All = seqSet
-	} else {
-		data.All = uidSet
-	}
-	return data, nil
-}
-
-// matchesNumCriteria 判断消息是否落在 SEARCH 的 UID / 序号条件内。
-// 多个条件之间为 AND；范围中的 "*"（Stop=0）按邮箱当前最大 UID/序号解析。
-// 移动端增量同步依赖该语义（如 UID SEARCH UID <last+1>:* 只能返回更新的邮件）。
-func matchesNumCriteria(criteria *imap.SearchCriteria, seq uint32, uid imap.UID, maxSeq, maxUID uint32) bool {
-	for _, set := range criteria.UID {
-		if !numSetContains(set, seq, uid, maxSeq, maxUID) {
-			return false
-		}
-	}
-	for _, set := range criteria.SeqNum {
-		if !numSetContains(set, seq, uid, maxSeq, maxUID) {
-			return false
-		}
-	}
-	return true
-}
-
-// matchesCriteria 判断消息是否满足搜索条件（\Deleted 读数据库持久化标记）。
-func matchesCriteria(msg *db.Message, criteria *imap.SearchCriteria) bool {
-	for _, flag := range criteria.Flag {
-		switch flag {
-		case imap.FlagSeen:
-			if !msg.IsRead {
-				return false
-			}
-		case imap.FlagFlagged:
-			if !msg.IsFlagged {
-				return false
-			}
-		case imap.FlagDeleted:
-			if !msg.IsDeleted {
-				return false
-			}
-		case imap.FlagAnswered, imap.FlagDraft:
-			return false
-		}
-	}
-	for _, flag := range criteria.NotFlag {
-		switch flag {
-		case imap.FlagSeen:
-			if msg.IsRead {
-				return false
-			}
-		case imap.FlagFlagged:
-			if msg.IsFlagged {
-				return false
-			}
-		case imap.FlagDeleted:
-			if msg.IsDeleted {
-				return false
-			}
-		}
-	}
-
-	if !criteria.Since.IsZero() && msg.Date.Before(criteria.Since) {
-		return false
-	}
-	if !criteria.Before.IsZero() && !msg.Date.Before(criteria.Before) {
-		return false
-	}
-
-	for _, f := range criteria.Header {
-		switch strings.ToLower(f.Key) {
-		case "subject":
-			if !strings.Contains(strings.ToLower(msg.Subject), strings.ToLower(f.Value)) {
-				return false
-			}
-		case "from":
-			if !strings.Contains(strings.ToLower(msg.FromAddr), strings.ToLower(f.Value)) {
-				return false
-			}
-		case "to":
-			if !strings.Contains(strings.ToLower(msg.ToAddr), strings.ToLower(f.Value)) {
-				return false
-			}
-		case "cc":
-			if !strings.Contains(strings.ToLower(msg.CcAddr), strings.ToLower(f.Value)) {
-				return false
-			}
-		}
-	}
-
-	rawSize := int64(len(messageRawData(msg)))
-	if criteria.Larger > 0 && rawSize <= criteria.Larger {
-		return false
-	}
-	if criteria.Smaller > 0 && rawSize >= criteria.Smaller {
-		return false
-	}
-
-	for _, text := range criteria.Body {
-		bodyText := strings.ToLower(msg.TextBody + " " + msg.HtmlBody)
-		if !strings.Contains(bodyText, strings.ToLower(text)) {
-			return false
-		}
-	}
-	for _, text := range criteria.Text {
-		allText := strings.ToLower(msg.Subject + " " + msg.FromAddr + " " + msg.ToAddr + " " + msg.TextBody + " " + msg.HtmlBody)
-		if !strings.Contains(allText, strings.ToLower(text)) {
-			return false
-		}
-	}
-
-	for _, notCrit := range criteria.Not {
-		if matchesCriteria(msg, &notCrit) {
-			return false
-		}
-	}
-	for _, orPair := range criteria.Or {
-		if !matchesCriteria(msg, &orPair[0]) && !matchesCriteria(msg, &orPair[1]) {
-			return false
-		}
-	}
-
-	return true
-}
-
 // Store 修改消息标志：批量持久化（含 \Deleted，落库不丢失）并推送其他会话。
 func (s *imapSession) Store(w *imapserver.FetchWriter, numSet imap.NumSet, flags *imap.StoreFlags, options *imap.StoreOptions) error {
 	if s.isReadOnly() {
@@ -730,14 +568,18 @@ func (s *imapSession) Store(w *imapserver.FetchWriter, numSet imap.NumSet, flags
 	}
 
 	type change struct {
-		msg        *db.Message
-		seq        uint32
-		newRead    bool
-		readSet    bool
-		newFlagged bool
-		flaggedSet bool
-		newDeleted bool
-		deletedSet bool
+		msg         *db.Message
+		seq         uint32
+		newRead     bool
+		readSet     bool
+		newFlagged  bool
+		flaggedSet  bool
+		newDeleted  bool
+		deletedSet  bool
+		newAnswered bool
+		answeredSet bool
+		newDraft    bool
+		draftSet    bool
 	}
 	var changes []change
 
@@ -757,6 +599,10 @@ func (s *imapSession) Store(w *imapserver.FetchWriter, numSet imap.NumSet, flags
 				c.newFlagged, c.flaggedSet = enabled, true
 			case imap.FlagDeleted:
 				c.newDeleted, c.deletedSet = enabled, true
+			case imap.FlagAnswered:
+				c.newAnswered, c.answeredSet = enabled, true
+			case imap.FlagDraft:
+				c.newDraft, c.draftSet = enabled, true
 			}
 		}
 		switch flags.Op {
@@ -764,6 +610,8 @@ func (s *imapSession) Store(w *imapserver.FetchWriter, numSet imap.NumSet, flags
 			apply(imap.FlagSeen, flagSet[imap.FlagSeen])
 			apply(imap.FlagFlagged, flagSet[imap.FlagFlagged])
 			apply(imap.FlagDeleted, flagSet[imap.FlagDeleted])
+			apply(imap.FlagAnswered, flagSet[imap.FlagAnswered])
+			apply(imap.FlagDraft, flagSet[imap.FlagDraft])
 		case imap.StoreFlagsAdd:
 			for flag := range flagSet {
 				apply(flag, true)
@@ -776,8 +624,9 @@ func (s *imapSession) Store(w *imapserver.FetchWriter, numSet imap.NumSet, flags
 		changes = append(changes, c)
 	}
 
-	// 批量持久化（已读/星标/删除各合并为单条 UPDATE ... IN）
+	// 批量持久化（已读/星标/删除/已回复/草稿各合并为单条 UPDATE ... IN）
 	var readTrue, readFalse, flagTrue, flagFalse, delTrue, delFalse []uint
+	var ansTrue, ansFalse, draftTrue, draftFalse []uint
 	for _, c := range changes {
 		if c.readSet && c.newRead != c.msg.IsRead {
 			if c.newRead {
@@ -800,6 +649,20 @@ func (s *imapSession) Store(w *imapserver.FetchWriter, numSet imap.NumSet, flags
 				delFalse = append(delFalse, c.msg.ID)
 			}
 		}
+		if c.answeredSet && c.newAnswered != c.msg.IsAnswered {
+			if c.newAnswered {
+				ansTrue = append(ansTrue, c.msg.ID)
+			} else {
+				ansFalse = append(ansFalse, c.msg.ID)
+			}
+		}
+		if c.draftSet && c.newDraft != c.msg.IsDraft {
+			if c.newDraft {
+				draftTrue = append(draftTrue, c.msg.ID)
+			} else {
+				draftFalse = append(draftFalse, c.msg.ID)
+			}
+		}
 	}
 	// 记录首个持久化错误：SQLite 忙/锁等瞬时失败必须让客户端感知
 	// （返回 NO 触发重试），否则标志会静默丢失。
@@ -815,6 +678,10 @@ func (s *imapSession) Store(w *imapserver.FetchWriter, numSet imap.NumSet, flags
 	mark(s.srv.stores.Mails.SetFlaggedStates(flagFalse, false))
 	mark(s.srv.stores.Mails.SetDeletedStates(delTrue, true))
 	mark(s.srv.stores.Mails.SetDeletedStates(delFalse, false))
+	mark(s.srv.stores.Mails.SetAnsweredStates(ansTrue, true))
+	mark(s.srv.stores.Mails.SetAnsweredStates(ansFalse, false))
+	mark(s.srv.stores.Mails.SetDraftStates(draftTrue, true))
+	mark(s.srv.stores.Mails.SetDraftStates(draftFalse, false))
 
 	// 标志变化 → 回写本连接（非 SILENT）并推送同用户其他会话
 	hub := s.hubForSelected()
@@ -831,7 +698,15 @@ func (s *imapSession) Store(w *imapserver.FetchWriter, numSet imap.NumSet, flags
 		if c.deletedSet {
 			deleted = c.newDeleted
 		}
-		fl := flagsOf(read, flagged, deleted)
+		answered := c.msg.IsAnswered
+		if c.answeredSet {
+			answered = c.newAnswered
+		}
+		draft := c.msg.IsDraft
+		if c.draftSet {
+			draft = c.newDraft
+		}
+		fl := flagsOf(read, flagged, deleted, answered, draft)
 		if !flags.Silent {
 			fw := w.CreateMessage(c.seq)
 			fw.WriteUID(imap.UID(c.msg.ID))
@@ -875,19 +750,21 @@ func (s *imapSession) Copy(numSet imap.NumSet, dest string) (*imap.CopyData, err
 			continue
 		}
 		copyMsg := &db.Message{
-			UserID:    userID,
-			MessageID: dbMsg.MessageID,
-			Folder:    destName,
-			FromAddr:  dbMsg.FromAddr,
-			ToAddr:    dbMsg.ToAddr,
-			CcAddr:    dbMsg.CcAddr,
-			Subject:   dbMsg.Subject,
-			TextBody:  dbMsg.TextBody,
-			HtmlBody:  dbMsg.HtmlBody,
-			RawData:   dbMsg.RawData,
-			IsRead:    dbMsg.IsRead,
-			IsFlagged: dbMsg.IsFlagged,
-			Date:      dbMsg.Date,
+			UserID:     userID,
+			MessageID:  dbMsg.MessageID,
+			Folder:     destName,
+			FromAddr:   dbMsg.FromAddr,
+			ToAddr:     dbMsg.ToAddr,
+			CcAddr:     dbMsg.CcAddr,
+			Subject:    dbMsg.Subject,
+			TextBody:   dbMsg.TextBody,
+			HtmlBody:   dbMsg.HtmlBody,
+			RawData:    dbMsg.RawData,
+			IsRead:     dbMsg.IsRead,
+			IsFlagged:  dbMsg.IsFlagged,
+			IsAnswered: dbMsg.IsAnswered,
+			IsDraft:    dbMsg.IsDraft,
+			Date:       dbMsg.Date,
 		}
 		if err := s.srv.stores.Mails.Create(copyMsg); err != nil {
 			log.Printf("IMAP: failed to copy message %d to %s: %v", dbMsg.ID, destName, err)
@@ -1107,7 +984,7 @@ func (s *imapSession) Append(mailbox string, r imap.LiteralReader, options *imap
 		textBody = string(data)
 	}
 
-	var isRead, isFlagged, isDeleted bool
+	var isRead, isFlagged, isDeleted, isAnswered, isDraft bool
 	for _, flag := range options.Flags {
 		switch flag {
 		case imap.FlagSeen:
@@ -1116,24 +993,30 @@ func (s *imapSession) Append(mailbox string, r imap.LiteralReader, options *imap
 			isFlagged = true
 		case imap.FlagDeleted:
 			isDeleted = true
+		case imap.FlagAnswered:
+			isAnswered = true
+		case imap.FlagDraft:
+			isDraft = true
 		}
 	}
 
 	msg := &db.Message{
-		UserID:    userID,
-		MessageID: messageID,
-		Folder:    name,
-		FromAddr:  fromAddr,
-		ToAddr:    toAddr,
-		CcAddr:    ccAddr,
-		Subject:   subject,
-		TextBody:  textBody,
-		HtmlBody:  htmlBody,
-		RawData:   string(data),
-		IsRead:    isRead,
-		IsFlagged: isFlagged,
-		IsDeleted: isDeleted,
-		Date:      msgDate,
+		UserID:     userID,
+		MessageID:  messageID,
+		Folder:     name,
+		FromAddr:   fromAddr,
+		ToAddr:     toAddr,
+		CcAddr:     ccAddr,
+		Subject:    subject,
+		TextBody:   textBody,
+		HtmlBody:   htmlBody,
+		RawData:    string(data),
+		IsRead:     isRead,
+		IsFlagged:  isFlagged,
+		IsDeleted:  isDeleted,
+		IsAnswered: isAnswered,
+		IsDraft:    isDraft,
+		Date:       msgDate,
 	}
 	if err := s.srv.stores.Mails.Create(msg); err != nil {
 		return nil, fmt.Errorf("failed to create message: %w", err)
@@ -1217,8 +1100,8 @@ func (s *imapSession) canonicalMailboxName(name string) (string, bool) {
 }
 
 // flagsOf 按数据库状态生成 IMAP 标志列表。
-func flagsOf(read, flagged, deleted bool) []imap.Flag {
-	flags := make([]imap.Flag, 0, 3)
+func flagsOf(read, flagged, deleted, answered, draft bool) []imap.Flag {
+	flags := make([]imap.Flag, 0, 5)
 	if read {
 		flags = append(flags, imap.FlagSeen)
 	}
@@ -1227,6 +1110,12 @@ func flagsOf(read, flagged, deleted bool) []imap.Flag {
 	}
 	if deleted {
 		flags = append(flags, imap.FlagDeleted)
+	}
+	if answered {
+		flags = append(flags, imap.FlagAnswered)
+	}
+	if draft {
+		flags = append(flags, imap.FlagDraft)
 	}
 	return flags
 }

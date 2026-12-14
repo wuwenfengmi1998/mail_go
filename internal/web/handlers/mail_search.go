@@ -1,28 +1,21 @@
 package handlers
 
-// Web 邮件搜索接口：真正在服务端按当前用户全部邮件（或指定文件夹）检索，
-// 覆盖主题、收发件人、正文与附件文件名，并返回命中上下文摘要。
+// Web 邮件搜索适配层：只处理 HTTP 参数校验、加载当前用户的候选邮件与
+// 附件名、调用共享 mailsearch 匹配器/摘要并组装分页响应。搜索字段抽取
+// 与匹配语义与 IMAP 共用 internal/mailsearch。
 
 import (
-	htmlstd "html"
 	"log"
 	"net/http"
-	"regexp"
 	"strings"
 	"unicode/utf8"
 
-	"mail_go/internal/db"
-	"mail_go/internal/store"
+	"mail_go/internal/mailsearch"
 
 	"github.com/gin-gonic/gin"
 )
 
 const maxSearchQueryRunes = 200
-
-var (
-	htmlScriptStyleRe = regexp.MustCompile(`(?is)<(script|style)[^>]*>.*?</(script|style)>`)
-	htmlTagRe         = regexp.MustCompile(`(?s)<[^>]+>`)
-)
 
 // Search 处理 GET /api/search/messages。
 func (h *MailHandler) Search(c *gin.Context) {
@@ -36,8 +29,8 @@ func (h *MailHandler) Search(c *gin.Context) {
 		failKey(c, http.StatusBadRequest, "search_query_too_long", "搜索关键词过长（最多 %d 个字符）", maxSearchQueryRunes)
 		return
 	}
-	terms := store.ParseSearchQuery(query)
-	if len(terms) == 0 {
+	webQuery := mailsearch.ParseWebQuery(query)
+	if len(webQuery.Terms) == 0 {
 		failKey(c, http.StatusBadRequest, "search_query_required", "请输入搜索关键词")
 		return
 	}
@@ -59,95 +52,52 @@ func (h *MailHandler) Search(c *gin.Context) {
 	}
 
 	page, size := parsePage(c, 20)
-	messages, total, err := h.stores.Mails.SearchMessages(userID, store.MessageSearchOptions{
-		Query:            query,
-		Folder:           folder,
-		IncludeTrashJunk: includeTrashJunk,
-		Page:             page,
-		Size:             size,
-	})
+	messages, err := h.stores.Mails.ListSearchCandidates(userID, folder, includeTrashJunk)
 	if err != nil {
-		log.Printf("web: 搜索邮件失败 user=%d: %v", userID, err)
+		log.Printf("web: 加载搜索候选邮件失败 user=%d: %v", userID, err)
 		failKey(c, http.StatusInternalServerError, "search_failed", "搜索邮件失败: %v", err)
 		return
 	}
 
-	items := make([]messageDTO, 0, len(messages))
+	messageIDs := make([]uint, 0, len(messages))
 	for i := range messages {
-		dto := toMessageSummary(&messages[i])
-		dto.Snippet = buildSearchSnippet(&messages[i], terms)
+		messageIDs = append(messageIDs, messages[i].ID)
+	}
+	attachmentNames, err := h.stores.Attachments.ListNamesByMessages(messageIDs)
+	if err != nil {
+		log.Printf("web: 加载搜索附件名失败 user=%d: %v", userID, err)
+		failKey(c, http.StatusInternalServerError, "search_failed", "搜索邮件失败: %v", err)
+		return
+	}
+
+	matched := make([]int, 0, len(messages))
+	for i := range messages {
+		cand := mailsearch.NewCandidate(&messages[i], mailsearch.CandidateOptions{
+			Attachments: attachmentNames[messages[i].ID],
+		})
+		if webQuery.Expr.Match(cand) {
+			matched = append(matched, i)
+		}
+	}
+
+	total := int64(len(matched))
+	start := (page - 1) * size
+	if start > len(matched) {
+		start = len(matched)
+	}
+	end := start + size
+	if end > len(matched) {
+		end = len(matched)
+	}
+
+	items := make([]messageDTO, 0, end-start)
+	for _, idx := range matched[start:end] {
+		msg := &messages[idx]
+		dto := toMessageSummary(msg)
+		dto.Snippet = mailsearch.Snippet(msg, webQuery.Terms)
 		items = append(items, dto)
 	}
 	resp := paginated(items, total, page, size)
 	resp["query"] = query
 	ok(c, resp)
-}
-
-// htmlToSearchText 把 HTML 正文粗略转换为纯文本，用于 HTML-only 邮件的摘要。
-func htmlToSearchText(raw string) string {
-	if raw == "" {
-		return ""
-	}
-	text := htmlScriptStyleRe.ReplaceAllString(raw, " ")
-	text = htmlTagRe.ReplaceAllString(text, " ")
-	text = htmlstd.UnescapeString(text)
-	return collapseWhitespace(text)
-}
-
-// buildSearchSnippet 生成包含首个命中关键词的摘要；没有命中位置时回退到
-// 普通截断摘要（例如仅附件文件名命中）。
-func buildSearchSnippet(msg *db.Message, terms []string) string {
-	text := collapseWhitespace(msg.TextBody)
-	if text == "" {
-		text = htmlToSearchText(msg.HtmlBody)
-	}
-	if text == "" {
-		return ""
-	}
-
-	lower := strings.ToLower(text)
-	hit, hitLen := -1, 0
-	for _, term := range terms {
-		lowerTerm := strings.ToLower(term)
-		if lowerTerm == "" {
-			continue
-		}
-		if idx := strings.Index(lower, lowerTerm); idx >= 0 && (hit < 0 || idx < hit) {
-			hit, hitLen = idx, len(lowerTerm)
-		}
-	}
-	runes := []rune(text)
-	if hit < 0 {
-		return truncateRunes(text, 120)
-	}
-
-	hitRune := utf8.RuneCountInString(text[:hit])
-	matchRunes := utf8.RuneCountInString(lower[hit : hit+hitLen])
-	const (
-		before = 40
-		width  = 140
-	)
-	start := hitRune - before
-	if start < 0 {
-		start = 0
-	}
-	end := start + width
-	if hitRune+matchRunes > end {
-		end = hitRune + matchRunes
-	}
-	if end > len(runes) {
-		end = len(runes)
-		start = end - width
-		if start < 0 {
-			start = 0
-		}
-	}
-	snippet := string(runes[start:end])
-	if start > 0 {
-		snippet = "…" + snippet
-	}
-	if end < len(runes) {
-		snippet += "…"
-	}
-	return snippet
 }

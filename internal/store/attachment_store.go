@@ -11,6 +11,8 @@ type AttachmentStore interface {
 	Create(att *db.Attachment) error
 	GetByID(id uint) (*db.Attachment, error)
 	ListByMessage(messageID uint) ([]db.Attachment, error)
+	// ListNamesByMessages 批量查询多封邮件的附件文件名（搜索匹配用）。
+	ListNamesByMessages(messageIDs []uint) (map[uint][]string, error)
 	Delete(id uint) error
 	DeleteByMessage(messageID uint) error
 }
@@ -46,6 +48,34 @@ func (s *attachmentStoreGorm) ListByMessage(messageID uint) ([]db.Attachment, er
 		return nil, err
 	}
 	return attachments, nil
+}
+
+// ListNamesByMessages 批量查询多封邮件的附件文件名。按 500 个 ID 分批，
+// 避免 SQLite 变量数量上限；返回 messageID -> 文件名列表。
+func (s *attachmentStoreGorm) ListNamesByMessages(messageIDs []uint) (map[uint][]string, error) {
+	result := make(map[uint][]string)
+	const batchSize = 500
+	type row struct {
+		MessageID uint
+		FileName  string
+	}
+	for start := 0; start < len(messageIDs); start += batchSize {
+		end := start + batchSize
+		if end > len(messageIDs) {
+			end = len(messageIDs)
+		}
+		var rows []row
+		if err := s.db.Table("attachments").
+			Select("message_id, file_name").
+			Where("message_id IN ?", messageIDs[start:end]).
+			Find(&rows).Error; err != nil {
+			return nil, err
+		}
+		for _, r := range rows {
+			result[r.MessageID] = append(result[r.MessageID], r.FileName)
+		}
+	}
+	return result, nil
 }
 
 // Delete removes an attachment by ID.
