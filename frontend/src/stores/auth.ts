@@ -9,6 +9,7 @@ import {
 import { ApiError, type BanInfo } from '@/api/http'
 import type { User } from '@/api/types'
 import { applyUserLanguage } from '@/i18n'
+import { useMailSelectionStore } from '@/stores/mailSelection'
 
 export const useAuthStore = defineStore('auth', () => {
   const user = ref<User | null>(null)
@@ -65,6 +66,7 @@ export const useAuthStore = defineStore('auth', () => {
 
   function logout() {
     void logoutRequest().catch(() => {})
+    useMailSelectionStore().reset()
     setUser(null)
   }
 

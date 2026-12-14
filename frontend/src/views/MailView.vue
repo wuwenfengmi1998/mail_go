@@ -12,6 +12,7 @@ import MailAttachments from '@/components/mail/MailAttachments.vue'
 import MailHistoryCard from '@/components/mail/MailHistoryCard.vue'
 import MailReplyChainCard from '@/components/mail/MailReplyChainCard.vue'
 import { useFoldersStore } from '@/stores/folders'
+import { useMailSelectionStore } from '@/stores/mailSelection'
 import { useSiteStore } from '@/stores/site'
 import { folderLabel, formatDateTime } from '@/utils/format'
 import { emailSrcdoc } from '@/utils/mailHtml'
@@ -26,6 +27,7 @@ const route = useRoute()
 const router = useRouter()
 const site = useSiteStore()
 const folders = useFoldersStore()
+const selection = useMailSelectionStore()
 
 const message = ref<MessageDetail | null>(null)
 const loading = ref(false)
@@ -128,6 +130,16 @@ async function load() {
 onMounted(load)
 
 function back() {
+  const state = window.history.state as { returnTo?: unknown } | null
+  const returnTo = state?.returnTo
+  if (
+    typeof returnTo === 'string' &&
+    returnTo.startsWith('/') &&
+    !returnTo.startsWith('//')
+  ) {
+    void router.push(returnTo)
+    return
+  }
   void router.push({ name: 'folder', params: { name: folderName.value } })
 }
 
@@ -159,6 +171,7 @@ async function confirmDelete() {
     } else {
       await deleteMessage(message.value.id)
     }
+    selection.removeFromAll([message.value.id])
     dialog.value.open = false
     await folders.load(true)
     back()
@@ -174,6 +187,7 @@ async function restore() {
   busy.value = true
   try {
     await restoreMessage(message.value.id)
+    selection.removeFromAll([message.value.id])
     await folders.load(true)
     back()
   } catch (err) {

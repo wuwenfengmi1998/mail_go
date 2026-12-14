@@ -165,6 +165,7 @@ function openMail(message: MessageSummary) {
   void router.push({
     name: 'mail',
     params: { name: message.folder, id: message.id },
+    state: { returnTo: route.fullPath },
   })
 }
 

@@ -131,6 +131,9 @@ export default {
   mail: {
     list: {
       selectAll: 'すべて選択',
+      selectMessage: 'メールを選択：{name}、{subject}',
+      selectedCount: '{count} 通選択中',
+      clearSelection: '選択を解除',
       delete: '削除',
       move: '移動',
       moveTitle: 'フォルダへ移動',

@@ -1,5 +1,5 @@
 <script setup lang="ts">
-import { computed, onUnmounted, ref, watch } from 'vue'
+import { computed, onUnmounted, ref, watch, watchEffect } from 'vue'
 import { useI18n } from 'vue-i18n'
 import { RouterLink, useRoute, useRouter } from 'vue-router'
 import {
@@ -21,6 +21,7 @@ import MailLayout from '@/components/layout/MailLayout.vue'
 import FolderPickerDialog from '@/components/mail/FolderPickerDialog.vue'
 import { useFoldersStore } from '@/stores/folders'
 import { useLiveStore } from '@/stores/live'
+import { mailSelectionKey, useMailSelectionStore } from '@/stores/mailSelection'
 import { useSiteStore } from '@/stores/site'
 import { folderLabel, formatShortDate } from '@/utils/format'
 import { isIncompleteSearchInput } from '@/utils/searchSyntax'
@@ -33,14 +34,15 @@ const router = useRouter()
 const site = useSiteStore()
 const folders = useFoldersStore()
 const live = useLiveStore()
+const selection = useMailSelectionStore()
 
 const messages = ref<MessageSummary[]>([])
 const total = ref(0)
 const loading = ref(false)
 const error = ref('')
-const selected = ref(new Set<number>())
 const filterInput = ref('')
 const busy = ref(false)
+const selectAllInput = ref<HTMLInputElement | null>(null)
 
 const folderName = computed(() => String(route.params.name ?? 'INBOX'))
 const page = computed(() => {
@@ -52,6 +54,10 @@ const queryText = computed(() => {
   return typeof value === 'string' ? value.trim() : ''
 })
 const terms = ref<string[]>([])
+const selectionKey = computed(() =>
+  mailSelectionKey(folderName.value, queryText.value, page.value),
+)
+const selected = computed(() => new Set(selection.ids(selectionKey.value)))
 const isTrash = computed(() => folderName.value.toLowerCase() === 'trash')
 const isJunk = computed(() => folderName.value.toLowerCase() === 'junk')
 const isRestorable = computed(() => isTrash.value || isJunk.value)
@@ -70,6 +76,13 @@ const allSelected = computed(
   () => messages.value.length > 0 && messages.value.every((message) => selected.value.has(message.id)),
 )
 const selectedCount = computed(() => selected.value.size)
+const partiallySelected = computed(() => selectedCount.value > 0 && !allSelected.value)
+
+watchEffect(() => {
+  if (selectAllInput.value) {
+    selectAllInput.value.indeterminate = partiallySelected.value
+  }
+})
 
 interface DialogState {
   open: boolean
@@ -94,12 +107,11 @@ const moveError = ref('')
 
 let loadRequest = 0
 
-// silent 用于 SSE 触发的后台刷新：不显示骨架屏、不清空选中项。
+// silent 用于 SSE 触发的后台刷新：不显示骨架屏。
 async function load(silent = false) {
   const request = ++loadRequest
   if (!silent) {
     loading.value = true
-    selected.value = new Set()
     terms.value = []
   }
   try {
@@ -125,12 +137,10 @@ async function load(silent = false) {
     total.value = response.total
     terms.value = nextTerms
     error.value = ''
-    if (silent && selected.value.size) {
-      const available = new Set(response.items.map((message) => message.id))
-      selected.value = new Set(
-        Array.from(selected.value).filter((id) => available.has(id)),
-      )
-    }
+    selection.prune(
+      selectionKey.value,
+      response.items.map((message) => message.id),
+    )
   } catch (err) {
     if (request === loadRequest && !silent) {
       error.value = err instanceof Error ? err.message : t('common.network')
@@ -208,12 +218,10 @@ function applyFilter() {
     delete query.q
   }
   delete query.page
-  selected.value = new Set()
   void router.replace({ query })
 }
 
 function onFilterInput() {
-  selected.value = new Set()
   if (filterTimer) {
     clearTimeout(filterTimer)
     filterTimer = undefined
@@ -232,18 +240,21 @@ function onFilterInput() {
 
 function toggleSelectAll() {
   if (allSelected.value) {
-    selected.value = new Set()
+    selection.clear(selectionKey.value)
     return
   }
-  selected.value = new Set(messages.value.map((message) => message.id))
+  selection.add(
+    selectionKey.value,
+    messages.value.map((message) => message.id),
+  )
 }
 
 function toggleSelected(id: number) {
-  if (selected.value.has(id)) {
-    selected.value.delete(id)
-  } else {
-    selected.value.add(id)
-  }
+  selection.toggle(selectionKey.value, id)
+}
+
+function clearSelection() {
+  selection.clear(selectionKey.value)
 }
 
 function goPage(value: number) {
@@ -254,6 +265,7 @@ function openMail(message: MessageSummary) {
   void router.push({
     name: 'mail',
     params: { name: folderName.value, id: message.id },
+    state: { returnTo: route.fullPath },
   })
 }
 
@@ -309,6 +321,7 @@ async function moveTo(target: string, ids: number[]) {
   moveError.value = ''
   try {
     await moveMessages(ids, target)
+    selection.removeFromAll(ids)
     moveDialogOpen.value = false
     await load()
     await folders.load(true)
@@ -344,10 +357,13 @@ async function confirmDialog() {
       for (const id of ids) {
         await deleteMessage(id)
       }
+      selection.removeFromAll(ids)
     } else if (dialog.value.type === 'empty') {
       await emptyFolder(folderName.value)
+      selection.clear(selectionKey.value)
     } else if (dialog.value.type === 'row') {
       await deleteMessage(dialog.value.targetId)
+      selection.removeFromAll([dialog.value.targetId])
     }
     dialog.value.open = false
     await load()
@@ -363,6 +379,7 @@ async function restoreRow(message: MessageSummary) {
   busy.value = true
   try {
     await restoreMessage(message.id)
+    selection.removeFromAll([message.id])
     await load()
     await folders.load(true)
   } catch (err) {
@@ -415,11 +432,12 @@ function displayAddress(message: MessageSummary): string {
       </header>
 
       <div class="relative z-10 flex shrink-0 flex-wrap items-center gap-3 border-b border-line px-4 py-2.5 text-sm sm:px-5">
-        <label class="flex cursor-pointer select-none items-center gap-2 text-xs text-content-2">
+        <label class="-mx-2 flex h-11 cursor-pointer select-none items-center gap-2 rounded-xl px-2 text-xs text-content-2 transition-colors hover:bg-page">
           <input
+            ref="selectAllInput"
             type="checkbox"
             :checked="allSelected"
-            class="h-4 w-4 accent-[var(--app-primary)]"
+            class="h-5 w-5 shrink-0 cursor-pointer accent-[var(--app-primary)] focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-primary/40 focus-visible:ring-offset-2 focus-visible:ring-offset-surface"
             @change="toggleSelectAll"
           />
           {{ t('mail.list.selectAll') }}
@@ -427,7 +445,7 @@ function displayAddress(message: MessageSummary): string {
         <button
           type="button"
           class="flex h-8 items-center rounded-full border border-line px-3 text-xs text-content-2 transition-colors hover:border-red-400 hover:text-red-500 disabled:cursor-not-allowed disabled:opacity-50"
-          :disabled="!selectedCount"
+          :disabled="!selectedCount || loading"
           @click="openBatchDelete"
         >
           {{ isTrash ? t('mail.list.permanentDelete') : t('mail.list.delete') }}
@@ -436,7 +454,7 @@ function displayAddress(message: MessageSummary): string {
           v-if="!isJunk"
           type="button"
           class="flex h-8 items-center rounded-full border border-line px-3 text-xs text-content-2 transition-colors hover:border-primary hover:text-primary disabled:cursor-not-allowed disabled:opacity-50"
-          :disabled="!selectedCount || moveBusy"
+          :disabled="!selectedCount || moveBusy || loading"
           @click="markSelectedSpam"
         >
           {{ t('mail.list.markSpam') }}
@@ -444,7 +462,7 @@ function displayAddress(message: MessageSummary): string {
         <button
           type="button"
           class="flex h-8 items-center rounded-full border border-line px-3 text-xs text-content-2 transition-colors hover:border-primary hover:text-primary disabled:cursor-not-allowed disabled:opacity-50"
-          :disabled="!selectedCount || moveBusy"
+          :disabled="!selectedCount || moveBusy || loading"
           @click="openMoveDialog(Array.from(selected))"
         >
           {{ t('mail.list.move') }}
@@ -457,6 +475,18 @@ function displayAddress(message: MessageSummary): string {
         >
           {{ t('mail.list.emptyTrash') }}
         </button>
+        <div v-if="selectedCount" class="flex items-center gap-1.5 text-xs">
+          <span class="rounded-full bg-primary/10 px-2.5 py-1 font-medium text-primary">
+            {{ t('mail.list.selectedCount', { count: selectedCount }) }}
+          </span>
+          <button
+            type="button"
+            class="flex h-8 items-center rounded-full px-2 text-content-3 transition-colors hover:bg-page hover:text-primary"
+            @click="clearSelection"
+          >
+            {{ t('mail.list.clearSelection') }}
+          </button>
+        </div>
         <span class="ml-auto text-xs text-content-3">
           {{
             queryText
@@ -496,11 +526,21 @@ function displayAddress(message: MessageSummary): string {
           :class="selected.has(message.id) ? 'bg-primary/5' : ''"
           @click="openMail(message)"
         >
-          <label class="flex items-center" @click.stop>
+          <label
+            class="-mx-3 flex h-11 w-11 shrink-0 cursor-pointer items-center justify-center rounded-xl transition-colors hover:bg-primary/10 active:bg-primary/15"
+            :class="selected.has(message.id) ? 'bg-primary/10' : ''"
+            @click.stop
+          >
             <input
               type="checkbox"
               :checked="selected.has(message.id)"
-              class="h-4 w-4 accent-[var(--app-primary)]"
+              class="h-5 w-5 cursor-pointer accent-[var(--app-primary)] focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-primary/40 focus-visible:ring-offset-2 focus-visible:ring-offset-surface"
+              :aria-label="
+                t('mail.list.selectMessage', {
+                  name: displayName(message),
+                  subject: message.subject || t('mail.list.noSubject'),
+                })
+              "
               @change="toggleSelected(message.id)"
             />
           </label>

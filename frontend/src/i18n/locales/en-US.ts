@@ -131,6 +131,9 @@ export default {
   mail: {
     list: {
       selectAll: 'Select all',
+      selectMessage: 'Select message: {name}, {subject}',
+      selectedCount: '{count} selected',
+      clearSelection: 'Clear selection',
       delete: 'Delete',
       move: 'Move to',
       moveTitle: 'Move to folder',

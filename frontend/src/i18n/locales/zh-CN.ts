@@ -131,6 +131,9 @@ export default {
   mail: {
     list: {
       selectAll: '全选',
+      selectMessage: '选择邮件：{name}，{subject}',
+      selectedCount: '已选 {count} 封',
+      clearSelection: '取消选择',
       delete: '删除',
       move: '移动到',
       moveTitle: '移动到文件夹',
