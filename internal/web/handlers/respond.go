@@ -194,8 +194,11 @@ type messageDTO struct {
 	TextBody      string          `json:"text_body"`
 	HTMLBody      string          `json:"html_body"`
 	Attachments   []attachmentDTO `json:"attachments"`
-	// ReplySource 是当前邮件的直接父邮件（回复来源），仅详情接口填充。
-	ReplySource *messageDTO `json:"reply_source,omitempty"`
+	// ReplyChain 是当前邮件的祖先回复链（最新→最旧），仅详情接口
+	// 返回第一批，更多由独立分页接口获取。
+	ReplyChain           []messageDTO `json:"reply_chain,omitempty"`
+	ReplyChainHasMore    bool         `json:"reply_chain_has_more,omitempty"`
+	ReplyChainNextOffset int          `json:"reply_chain_next_offset,omitempty"`
 }
 
 func toMessageSummary(message *db.Message) messageDTO {

@@ -205,6 +205,8 @@ export default {
       historyTitle: '過去のメール',
       historyExpand: '表示',
       historyCollapse: '非表示',
+      historyCount: '{count} 通',
+      historyLoadMore: '過去のメールをさらに読み込む',
     },
     compose: {
       title: '新規作成',

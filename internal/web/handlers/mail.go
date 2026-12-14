@@ -604,12 +604,13 @@ func (h *MailHandler) View(c *gin.Context) {
 	}
 
 	detail := toMessageDetail(message, attachments, "")
-	if parentID := replyParentMessageID(message.RawData); parentID != "" {
-		if parent, err := h.stores.Mails.FindByMessageID(userID, parentID); err == nil && parent != nil && parent.ID != message.ID {
-			source := toMessageDetail(parent, nil, "")
-			detail.ReplySource = &source
-		}
+	chain, hasMore, nextOffset := h.replyChainPage(userID, message, 0, replyChainPageSize)
+	detail.ReplyChain = make([]messageDTO, 0, len(chain))
+	for i := range chain {
+		detail.ReplyChain = append(detail.ReplyChain, toMessageDetail(&chain[i], nil, ""))
 	}
+	detail.ReplyChainHasMore = hasMore
+	detail.ReplyChainNextOffset = nextOffset
 	ok(c, detail)
 }
 

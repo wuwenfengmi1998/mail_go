@@ -205,6 +205,8 @@ export default {
       historyTitle: '历史邮件',
       historyExpand: '展开',
       historyCollapse: '收起',
+      historyCount: '{count} 封',
+      historyLoadMore: '加载更多历史邮件',
     },
     compose: {
       title: '写信',

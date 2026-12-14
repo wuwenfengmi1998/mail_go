@@ -26,6 +26,8 @@ type MailStore interface {
 	// FindByMessageID 在当前用户邮箱内按 Message-ID 查找原邮件（回复来源），
 	// 优先非 Trash/Junk 副本。
 	FindByMessageID(userID uint, messageID string) (*db.Message, error)
+	// FindByMessageIDs 批量版本，返回值以规范化后的 Message-ID 为键。
+	FindByMessageIDs(userID uint, messageIDs []string) (map[string]*db.Message, error)
 	ListByUserAndFolder(userID uint, folder string, page, size int) ([]db.Message, int64, error)
 	ListAllByUserAndFolder(userID uint, folder string) ([]db.Message, error)
 	// SearchSentRecipients 按地址关键字查询当前用户 Sent 文件夹中的邮件，
@@ -104,36 +106,64 @@ func (s *mailStoreGorm) GetByID(id uint) (*db.Message, error) {
 // FindByMessageID 在当前用户邮箱内查找指定 Message-ID 的邮件。
 // 兼容历史数据中带/不带尖括号的存储形式，并优先选择非 Trash/Junk 副本。
 func (s *mailStoreGorm) FindByMessageID(userID uint, messageID string) (*db.Message, error) {
-	raw := strings.TrimSpace(messageID)
-	normalized := mailutil.NormalizeMessageID(raw)
-	candidates := make([]string, 0, 3)
-	add := func(value string) {
-		value = strings.TrimSpace(value)
-		if value == "" {
-			return
-		}
-		for _, existing := range candidates {
-			if existing == value {
-				return
-			}
-		}
-		candidates = append(candidates, value)
-	}
-	add(normalized)
-	add(strings.Trim(normalized, "<>"))
-	add(raw)
-	if len(candidates) == 0 {
-		return nil, ErrRecordNotFound
-	}
-	var msg db.Message
-	err := s.db.
-		Where("user_id = ? AND message_id IN ?", userID, candidates).
-		Order("CASE WHEN folder IN ('Trash','Junk') THEN 1 ELSE 0 END, date ASC, id ASC").
-		First(&msg).Error
+	normalized := mailutil.NormalizeMessageID(messageID)
+	found, err := s.FindByMessageIDs(userID, []string{messageID})
 	if err != nil {
 		return nil, err
 	}
-	return &msg, nil
+	if msg := found[normalized]; msg != nil {
+		return msg, nil
+	}
+	return nil, ErrRecordNotFound
+}
+
+// FindByMessageIDs 批量在当前用户邮箱内按 Message-ID 查找邮件。
+// 返回键为规范化 Message-ID；同 ID 多副本时优先非 Trash/Junk、日期更早者。
+func (s *mailStoreGorm) FindByMessageIDs(userID uint, messageIDs []string) (map[string]*db.Message, error) {
+	result := make(map[string]*db.Message)
+	if len(messageIDs) == 0 {
+		return result, nil
+	}
+	variants := make([]string, 0, len(messageIDs)*3)
+	seen := make(map[string]bool)
+	add := func(value string) {
+		value = strings.TrimSpace(value)
+		if value == "" || seen[value] {
+			return
+		}
+		seen[value] = true
+		variants = append(variants, value)
+	}
+	for _, messageID := range messageIDs {
+		raw := strings.TrimSpace(messageID)
+		normalized := mailutil.NormalizeMessageID(raw)
+		add(normalized)
+		add(strings.Trim(normalized, "<>"))
+		add(raw)
+	}
+	if len(variants) == 0 {
+		return result, nil
+	}
+	var msgs []db.Message
+	err := s.db.
+		Where("user_id = ? AND message_id IN ?", userID, variants).
+		Order("CASE WHEN folder IN ('Trash','Junk') THEN 1 ELSE 0 END, date ASC, id ASC").
+		Find(&msgs).Error
+	if err != nil {
+		return nil, err
+	}
+	for i := range msgs {
+		key := mailutil.NormalizeMessageID(msgs[i].MessageID)
+		if key == "" {
+			key = msgs[i].MessageID
+		}
+		if _, exists := result[key]; exists {
+			continue
+		}
+		msg := msgs[i]
+		result[key] = &msg
+	}
+	return result, nil
 }
 
 // ListByUserAndFolder retrieves a paginated list of messages for a user and folder.

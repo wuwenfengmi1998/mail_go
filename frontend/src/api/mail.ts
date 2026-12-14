@@ -5,6 +5,7 @@ import type {
   MessageSummary,
   Paginated,
   RecipientSuggestion,
+  ReplyChainPage,
   SearchMessagePage,
 } from './types'
 
@@ -74,6 +75,18 @@ export function searchMessages(
     params.set('include_trash_junk', '1')
   }
   return request<SearchMessagePage>(`/search/messages?${params.toString()}`)
+}
+
+export function getReplyChain(
+  id: number,
+  offset = 0,
+  limit = 20,
+): Promise<ReplyChainPage> {
+  const params = new URLSearchParams({
+    offset: String(offset),
+    limit: String(limit),
+  })
+  return request<ReplyChainPage>(`/messages/${id}/reply-chain?${params.toString()}`)
 }
 
 export function getMessage(id: number): Promise<MessageDetail> {

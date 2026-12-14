@@ -205,6 +205,8 @@ export default {
       historyTitle: 'Previous messages',
       historyExpand: 'Show',
       historyCollapse: 'Hide',
+      historyCount: '{count} message | {count} messages',
+      historyLoadMore: 'Load more history',
     },
     compose: {
       title: 'Compose',

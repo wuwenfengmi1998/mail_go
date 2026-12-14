@@ -110,10 +110,18 @@ export interface MessageSummary {
 
 export interface MessageDetail extends MessageSummary {
   reply_to?: string
-  reply_source?: MessageDetail
+  reply_chain?: MessageDetail[]
+  reply_chain_has_more?: boolean
+  reply_chain_next_offset?: number
   text_body: string
   html_body: string
   attachments: Attachment[]
+}
+
+export interface ReplyChainPage {
+  items: MessageDetail[]
+  has_more: boolean
+  next_offset: number
 }
 
 export interface Paginated<T> {

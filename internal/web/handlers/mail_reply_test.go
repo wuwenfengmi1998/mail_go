@@ -178,12 +178,23 @@ func TestWebViewIncludesReplySourceWithoutMarkingRead(t *testing.T) {
 	r := newMailTestRouter(h)
 	r.GET("/api/messages/:id", h.View)
 
+	root := &db.Message{
+		UserID: 1, Folder: "INBOX",
+		MessageID: "<root-view@x>",
+		FromAddr:  "Root <root@external.test>", ToAddr: "alice@example.com",
+		Subject: "根邮件", TextBody: "root body",
+		RawData: "Message-ID: <root-view@x>\r\nSubject: 根邮件\r\n\r\nroot body",
+		Date:    time.Now().Add(-2 * time.Hour), IsRead: false,
+	}
+	if err := stores.Mails.Create(root); err != nil {
+		t.Fatal(err)
+	}
 	parent := &db.Message{
 		UserID: 1, Folder: "INBOX",
 		MessageID: "<parent-view@x>",
 		FromAddr:  "Carol <carol@external.test>", ToAddr: "alice@example.com",
-		Subject: "原邮件", TextBody: "original body",
-		RawData: "Message-ID: <parent-view@x>\r\nSubject: 原邮件\r\n\r\noriginal body",
+		Subject: "Re: 根邮件", TextBody: "original body",
+		RawData: "Message-ID: <parent-view@x>\r\nIn-Reply-To: <root-view@x>\r\nReferences: <root-view@x>\r\nSubject: Re: 根邮件\r\n\r\noriginal body",
 		Date:    time.Now().Add(-time.Hour), IsRead: false,
 	}
 	if err := stores.Mails.Create(parent); err != nil {
@@ -193,8 +204,8 @@ func TestWebViewIncludesReplySourceWithoutMarkingRead(t *testing.T) {
 		UserID: 1, Folder: "Sent",
 		MessageID: "<reply-view@x>",
 		FromAddr:  "alice@example.com", ToAddr: "carol@external.test",
-		Subject: "Re: 原邮件", TextBody: "reply body",
-		RawData: "Message-ID: <reply-view@x>\r\nIn-Reply-To: <parent-view@x>\r\nReferences: <parent-view@x>\r\nSubject: Re: 原邮件\r\n\r\nreply body",
+		Subject: "Re: 根邮件", TextBody: "reply body",
+		RawData: "Message-ID: <reply-view@x>\r\nIn-Reply-To: <parent-view@x>\r\nReferences: <root-view@x> <parent-view@x>\r\nSubject: Re: 根邮件\r\n\r\nreply body",
 		Date:    time.Now(), IsRead: true,
 	}
 	if err := stores.Mails.Create(reply); err != nil {
@@ -210,16 +221,23 @@ func TestWebViewIncludesReplySourceWithoutMarkingRead(t *testing.T) {
 	if err := json.Unmarshal(w.Body.Bytes(), &body); err != nil {
 		t.Fatal(err)
 	}
-	if body.ReplySource == nil || body.ReplySource.ID != parent.ID {
-		t.Fatalf("reply_source = %+v, want parent %d", body.ReplySource, parent.ID)
+	if len(body.ReplyChain) != 2 {
+		t.Fatalf("reply_chain len = %d, want 2", len(body.ReplyChain))
 	}
-	if body.ReplySource.TextBody != "original body" || body.ReplySource.Folder != "INBOX" {
-		t.Fatalf("reply_source body = %+v", body.ReplySource)
+	if body.ReplyChain[0].ID != parent.ID || body.ReplyChain[1].ID != root.ID {
+		t.Fatalf("reply_chain = [%d %d], want [%d %d]", body.ReplyChain[0].ID, body.ReplyChain[1].ID, parent.ID, root.ID)
 	}
-	// 查看回复只标记当前邮件已读，原邮件保持未读
+	if body.ReplyChain[0].TextBody != "original body" || body.ReplyChain[1].TextBody != "root body" {
+		t.Fatalf("reply_chain bodies = %+v", body.ReplyChain)
+	}
+	// 查看回复只标记当前邮件已读，历史邮件保持未读
 	storedParent, err := stores.Mails.GetByID(parent.ID)
 	if err != nil || storedParent.IsRead {
 		t.Fatalf("parent read=%v err=%v, want unread", storedParent, err)
+	}
+	storedRoot, err := stores.Mails.GetByID(root.ID)
+	if err != nil || storedRoot.IsRead {
+		t.Fatalf("root read=%v err=%v, want unread", storedRoot, err)
 	}
 
 	// 引用其他用户的 Message-ID 时不能泄露其邮件
@@ -251,19 +269,125 @@ func TestWebViewIncludesReplySourceWithoutMarkingRead(t *testing.T) {
 	if err := json.Unmarshal(w.Body.Bytes(), &body); err != nil {
 		t.Fatal(err)
 	}
-	if body.ReplySource != nil {
-		t.Fatalf("foreign reply_source must be nil, got %+v", body.ReplySource)
+	if len(body.ReplyChain) != 0 {
+		t.Fatalf("foreign reply_chain must be empty, got %+v", body.ReplyChain)
 	}
 
-	// 原邮件自身没有引用，不返回 reply_source
+	// 父邮件自身引用根邮件，返回根邮件链
 	w = httptest.NewRecorder()
 	r.ServeHTTP(w, httptest.NewRequest(http.MethodGet, "/api/messages/"+strconv.FormatUint(uint64(parent.ID), 10), nil))
 	body = messageDTO{}
 	if err := json.Unmarshal(w.Body.Bytes(), &body); err != nil {
 		t.Fatal(err)
 	}
-	if body.ReplySource != nil {
-		t.Fatalf("parent reply_source should be nil, got %+v", body.ReplySource)
+	if len(body.ReplyChain) != 1 || body.ReplyChain[0].ID != root.ID {
+		t.Fatalf("parent reply_chain = %+v, want root %d", body.ReplyChain, root.ID)
+	}
+}
+
+func TestWebReplyChainPagination(t *testing.T) {
+	h, stores := newMailTestHandler(t)
+	r := newMailTestRouter(h)
+	r.GET("/api/messages/:id", h.View)
+	r.GET("/api/messages/:id/reply-chain", h.ReplyChain)
+
+	const totalAncestors = 45
+	base := time.Now().Add(-time.Duration(totalAncestors+1) * time.Hour)
+	var lastMessageID string
+	var references []string
+	for i := 0; i < totalAncestors; i++ {
+		messageID := "<chain-" + strconv.Itoa(i) + "@x>"
+		raw := "Message-ID: " + messageID + "\r\n"
+		if lastMessageID != "" {
+			raw += "In-Reply-To: " + lastMessageID + "\r\n"
+		}
+		if len(references) > 0 {
+			raw += "References: " + strings.Join(references, " ") + "\r\n"
+		}
+		raw += "Subject: chain " + strconv.Itoa(i) + "\r\n\r\nbody " + strconv.Itoa(i)
+		msg := &db.Message{
+			UserID: 1, Folder: "INBOX",
+			MessageID: messageID,
+			FromAddr:  "sender@example.com", ToAddr: "alice@example.com",
+			Subject: "chain " + strconv.Itoa(i), TextBody: "body " + strconv.Itoa(i),
+			RawData: raw, Date: base.Add(time.Duration(i) * time.Hour),
+		}
+		if err := stores.Mails.Create(msg); err != nil {
+			t.Fatal(err)
+		}
+		references = append(references, messageID)
+		lastMessageID = messageID
+	}
+	replyRaw := "Message-ID: <current@x>\r\nIn-Reply-To: " + lastMessageID +
+		"\r\nReferences: " + strings.Join(references, " ") + "\r\n\r\ncurrent"
+	reply := &db.Message{
+		UserID: 1, Folder: "Sent", MessageID: "<current@x>",
+		FromAddr: "alice@example.com", ToAddr: "sender@example.com",
+		Subject: "Re: chain", TextBody: "current",
+		RawData: replyRaw, Date: time.Now(), IsRead: true,
+	}
+	if err := stores.Mails.Create(reply); err != nil {
+		t.Fatal(err)
+	}
+
+	getPage := func(path string) (items []messageDTO, hasMore bool, nextOffset int) {
+		t.Helper()
+		w := httptest.NewRecorder()
+		r.ServeHTTP(w, httptest.NewRequest(http.MethodGet, path, nil))
+		if w.Code != http.StatusOK {
+			t.Fatalf("GET %s status = %d body=%s", path, w.Code, w.Body.String())
+		}
+		var body struct {
+			Items      []messageDTO `json:"items"`
+			HasMore    bool         `json:"has_more"`
+			NextOffset int          `json:"next_offset"`
+		}
+		if err := json.Unmarshal(w.Body.Bytes(), &body); err != nil {
+			t.Fatal(err)
+		}
+		return body.Items, body.HasMore, body.NextOffset
+	}
+
+	// 详情只返回前 20 封
+	w := httptest.NewRecorder()
+	r.ServeHTTP(w, httptest.NewRequest(http.MethodGet, "/api/messages/"+strconv.FormatUint(uint64(reply.ID), 10), nil))
+	if w.Code != http.StatusOK {
+		t.Fatalf("view status = %d", w.Code)
+	}
+	var detail messageDTO
+	if err := json.Unmarshal(w.Body.Bytes(), &detail); err != nil {
+		t.Fatal(err)
+	}
+	if len(detail.ReplyChain) != 20 || !detail.ReplyChainHasMore || detail.ReplyChainNextOffset != 20 {
+		t.Fatalf("initial chain len=%d hasMore=%v next=%d, want 20/true/20",
+			len(detail.ReplyChain), detail.ReplyChainHasMore, detail.ReplyChainNextOffset)
+	}
+	if detail.ReplyChain[0].Subject != "chain 44" || detail.ReplyChain[19].Subject != "chain 25" {
+		t.Fatalf("initial chain order = %q ... %q", detail.ReplyChain[0].Subject, detail.ReplyChain[19].Subject)
+	}
+
+	// 第二页 20 封
+	items, hasMore, nextOffset := getPage("/api/messages/" + strconv.FormatUint(uint64(reply.ID), 10) + "/reply-chain?offset=20&limit=20")
+	if len(items) != 20 || !hasMore || nextOffset != 40 {
+		t.Fatalf("page2 len=%d hasMore=%v next=%d, want 20/true/40", len(items), hasMore, nextOffset)
+	}
+	if items[0].Subject != "chain 24" || items[19].Subject != "chain 5" {
+		t.Fatalf("page2 order = %q ... %q", items[0].Subject, items[19].Subject)
+	}
+
+	// 第三页 5 封，加载完毕
+	items, hasMore, nextOffset = getPage("/api/messages/" + strconv.FormatUint(uint64(reply.ID), 10) + "/reply-chain?offset=40&limit=20")
+	if len(items) != 5 || hasMore || nextOffset != 45 {
+		t.Fatalf("page3 len=%d hasMore=%v next=%d, want 5/false/45", len(items), hasMore, nextOffset)
+	}
+	if items[0].Subject != "chain 4" || items[4].Subject != "chain 0" {
+		t.Fatalf("page3 order = %q ... %q", items[0].Subject, items[4].Subject)
+	}
+
+	// limit 超过 20 时服务端限制为 20
+	items, _, _ = getPage("/api/messages/" + strconv.FormatUint(uint64(reply.ID), 10) + "/reply-chain?offset=0&limit=100")
+	if len(items) != 20 {
+		t.Fatalf("limit clamp len=%d, want 20", len(items))
 	}
 }
 

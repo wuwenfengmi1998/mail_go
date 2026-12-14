@@ -10,6 +10,7 @@ import UserAvatar from '@/components/common/UserAvatar.vue'
 import MailLayout from '@/components/layout/MailLayout.vue'
 import MailAttachments from '@/components/mail/MailAttachments.vue'
 import MailHistoryCard from '@/components/mail/MailHistoryCard.vue'
+import MailReplyChainCard from '@/components/mail/MailReplyChainCard.vue'
 import { useFoldersStore } from '@/stores/folders'
 import { useSiteStore } from '@/stores/site'
 import { folderLabel, formatDateTime } from '@/utils/format'
@@ -96,23 +97,6 @@ const displayBody = computed<DisplayBody | null>(() => {
 const frameHtml = computed(() =>
   displayBody.value?.mode === 'html' ? emailSrcdoc(displayBody.value.html) : '',
 )
-
-const replySourceCard = computed(() => {
-  const source = message.value?.reply_source
-  if (!source) {
-    return null
-  }
-  return {
-    meta: {
-      from: source.from_addr || source.from_email,
-      to: source.to_addr,
-      date: formatDateTime(source.date, locale.value, site.site.timezone, false),
-      subject: source.subject,
-    },
-    text: source.text_body,
-    html: source.html_body,
-  }
-})
 
 interface DialogState {
   open: boolean
@@ -309,19 +293,21 @@ function resizeFrame() {
               v-else-if="displayBody.mode === 'text'"
               class="whitespace-pre-wrap font-sans text-sm leading-7"
             >{{ displayBody.text }}</pre>
+            <MailReplyChainCard
+              v-if="message.reply_chain?.length"
+              class="mt-4"
+              :title="t('mail.view.historyTitle')"
+              :messages="message.reply_chain"
+              :has-more="message.reply_chain_has_more ?? false"
+              :next-offset="message.reply_chain_next_offset ?? 0"
+              :owner-message-id="message.id"
+            />
             <MailHistoryCard
-              v-if="displayBody.hasHistory"
+              v-else-if="displayBody.hasHistory"
               class="mt-4"
               :meta="displayBody.meta"
               :html="displayBody.historyHtml"
               :text="displayBody.historyText"
-            />
-            <MailHistoryCard
-              v-else-if="replySourceCard"
-              class="mt-4"
-              :meta="replySourceCard.meta"
-              :html="replySourceCard.html"
-              :text="replySourceCard.text"
             />
           </template>
         </div>
