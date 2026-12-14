@@ -9,6 +9,15 @@ import (
 	"mail_go/internal/db"
 )
 
+func mustWebQuery(t *testing.T, query string) WebQuery {
+	t.Helper()
+	q, err := ParseWebQuery(query)
+	if err != nil {
+		t.Fatalf("ParseWebQuery(%q): %v", query, err)
+	}
+	return q
+}
+
 func TestParseSearchTermsAndWebQuery(t *testing.T) {
 	got := ParseSearchTerms(`  foo "bar baz" FOO 合同  `)
 	if want := []string{"foo", "bar baz", "合同"}; !slices.Equal(got, want) {
@@ -22,20 +31,20 @@ func TestParseSearchTermsAndWebQuery(t *testing.T) {
 	}
 
 	msg := &db.Message{Subject: "Quarterly Report", TextBody: "plain needle content"}
-	q := ParseWebQuery(`quarterly "plain needle"`)
+	q := mustWebQuery(t, `quarterly "plain needle"`)
 	if !q.Expr.Match(NewCandidate(msg, CandidateOptions{})) {
 		t.Fatal("multi-term AND + quoted phrase should match")
 	}
-	if ParseWebQuery("quarterly 发票").Expr.Match(NewCandidate(msg, CandidateOptions{})) {
+	if mustWebQuery(t, "quarterly 发票").Expr.Match(NewCandidate(msg, CandidateOptions{})) {
 		t.Fatal("multi-term AND should not match missing term")
 	}
 	// 字面通配符不再具有 SQL LIKE 语义
 	percent := NewCandidate(&db.Message{Subject: "100% done"}, CandidateOptions{})
-	if !ParseWebQuery("%").Expr.Match(percent) {
+	if !mustWebQuery(t, "%").Expr.Match(percent) {
 		t.Fatal("literal % should match subject containing %")
 	}
 	other := NewCandidate(&db.Message{Subject: "100 done"}, CandidateOptions{})
-	if ParseWebQuery("%").Expr.Match(other) {
+	if mustWebQuery(t, "%").Expr.Match(other) {
 		t.Fatal("% must be treated literally")
 	}
 }
@@ -50,7 +59,7 @@ func TestCandidateFieldsHTMLAndAttachments(t *testing.T) {
 	}
 	baseCand := NewCandidate(base, CandidateOptions{Attachments: []string{"needle-report.pdf"}})
 	for _, query := range []string{"quarterly", "alice@example.com", "bob@example.com", "carol@example.com", "needle", "NEEDLE-REPORT"} {
-		if !ParseWebQuery(query).Expr.Match(baseCand) {
+		if !mustWebQuery(t, query).Expr.Match(baseCand) {
 			t.Fatalf("query %q should match candidate", query)
 		}
 	}
@@ -60,19 +69,74 @@ func TestCandidateFieldsHTMLAndAttachments(t *testing.T) {
 		HtmlBody: `<style>.hidden-class { color: red }</style><p>Hello <b>HiddenKeyword</b></p><script>menuNoise</script>`,
 	}
 	htmlCand := NewCandidate(htmlOnly, CandidateOptions{})
-	if !ParseWebQuery("hiddenkeyword").Expr.Match(htmlCand) {
+	if !mustWebQuery(t, "hiddenkeyword").Expr.Match(htmlCand) {
 		t.Fatal("visible HTML text should match")
 	}
-	if ParseWebQuery("menuNoise").Expr.Match(htmlCand) {
+	if mustWebQuery(t, "menuNoise").Expr.Match(htmlCand) {
 		t.Fatal("script content must not match")
 	}
-	if ParseWebQuery("hidden-class").Expr.Match(htmlCand) {
+	if mustWebQuery(t, "hidden-class").Expr.Match(htmlCand) {
 		t.Fatal("CSS content must not match")
 	}
 
 	chinese := &db.Message{Subject: "合同审批", TextBody: "请查收附件发票"}
-	if !ParseWebQuery("发票").Expr.Match(NewCandidate(chinese, CandidateOptions{})) {
+	if !mustWebQuery(t, "发票").Expr.Match(NewCandidate(chinese, CandidateOptions{})) {
 		t.Fatal("Chinese substring should match")
+	}
+}
+
+func TestAdvancedWebQuerySyntax(t *testing.T) {
+	msg := &db.Message{
+		Subject:  "2025 项目 报告",
+		FromAddr: "Alice Smith <alice@example.com>",
+		ToAddr:   "Bob <bob@partner.com>",
+		CcAddr:   "Carol <carol@example.com>",
+		TextBody: "正文内容 quarterly",
+		IsRead:   false,
+		IsFlagged: true,
+	}
+	cand := NewCandidate(msg, CandidateOptions{Attachments: []string{"report.pdf"}})
+
+	q := mustWebQuery(t, `from:alice to:bob subject:"项目 报告" body:quarterly has:attachment is:unread`)
+	if !q.Expr.Match(cand) {
+		t.Fatal("combined advanced syntax should match")
+	}
+	if want := []string{"alice", "bob", "项目 报告", "quarterly"}; !slices.Equal(q.Terms, want) {
+		t.Fatalf("Terms = %v, want %v", q.Terms, want)
+	}
+	if !mustWebQuery(t, "FROM:ALICE IS:FLAGGED CC:carol").Expr.Match(cand) {
+		t.Fatal("operators and values should be case-insensitive")
+	}
+	if !mustWebQuery(t, "is:read").Expr.Match(NewCandidate(&db.Message{IsRead: true}, CandidateOptions{})) {
+		t.Fatal("is:read should match read message")
+	}
+	if mustWebQuery(t, "is:read").Expr.Match(NewCandidate(msg, CandidateOptions{})) {
+		t.Fatal("is:read should not match unread message")
+	}
+	if !mustWebQuery(t, "has:attachment").Expr.Match(cand) {
+		t.Fatal("has:attachment should match candidate with attachments")
+	}
+	if mustWebQuery(t, "has:attachment").Expr.Match(NewCandidate(msg, CandidateOptions{})) {
+		t.Fatal("has:attachment should not match candidate without attachments")
+	}
+	// 仅操作符、无关键词也有效；文本 Terms 为空
+	onlyOp := mustWebQuery(t, "has:attachment is:unread")
+	if len(onlyOp.Terms) != 0 {
+		t.Fatalf("only-op Terms = %v, want empty", onlyOp.Terms)
+	}
+	if !onlyOp.Expr.Match(cand) {
+		t.Fatal("only-op query should match")
+	}
+	// 未知前缀按普通文本处理
+	urlCand := NewCandidate(&db.Message{TextBody: "visit http://example.com/x"}, CandidateOptions{})
+	if !mustWebQuery(t, "http://example.com/x").Expr.Match(urlCand) {
+		t.Fatal("unknown prefix should be treated as plain text")
+	}
+	// 语法错误
+	for _, bad := range []string{`from:`, `is:unknown`, `has:unknown`, `subject:""`} {
+		if _, err := ParseWebQuery(bad); err == nil {
+			t.Fatalf("ParseWebQuery(%q) should return error", bad)
+		}
 	}
 }
 

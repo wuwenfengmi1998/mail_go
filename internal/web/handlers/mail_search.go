@@ -5,6 +5,7 @@ package handlers
 // 与匹配语义与 IMAP 共用 internal/mailsearch。
 
 import (
+	"errors"
 	"log"
 	"net/http"
 	"strings"
@@ -29,9 +30,14 @@ func (h *MailHandler) Search(c *gin.Context) {
 		failKey(c, http.StatusBadRequest, "search_query_too_long", "搜索关键词过长（最多 %d 个字符）", maxSearchQueryRunes)
 		return
 	}
-	webQuery := mailsearch.ParseWebQuery(query)
-	if len(webQuery.Terms) == 0 {
-		failKey(c, http.StatusBadRequest, "search_query_required", "请输入搜索关键词")
+	webQuery, err := mailsearch.ParseWebQuery(query)
+	if err != nil {
+		var queryErr *mailsearch.QueryError
+		if errors.As(err, &queryErr) {
+			failKey(c, http.StatusBadRequest, "invalid_search_query", queryErr.Key, queryErr.Args...)
+			return
+		}
+		failKey(c, http.StatusBadRequest, "invalid_search_query", "请求无效")
 		return
 	}
 
@@ -99,5 +105,6 @@ func (h *MailHandler) Search(c *gin.Context) {
 	}
 	resp := paginated(items, total, page, size)
 	resp["query"] = query
+	resp["terms"] = webQuery.Terms
 	ok(c, resp)
 }

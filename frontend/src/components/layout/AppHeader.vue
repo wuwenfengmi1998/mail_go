@@ -3,6 +3,7 @@ import { computed, onMounted, onUnmounted, ref, watch } from 'vue'
 import { useI18n } from 'vue-i18n'
 import { RouterLink, useRoute, useRouter } from 'vue-router'
 import BrandLogo from '@/components/common/BrandLogo.vue'
+import SearchInput from '@/components/common/SearchInput.vue'
 import UserAvatar from '@/components/common/UserAvatar.vue'
 import { useAuthStore } from '@/stores/auth'
 import { useFoldersStore } from '@/stores/folders'
@@ -86,28 +87,13 @@ function logout() {
         role="search"
         @submit.prevent="submitSearch"
       >
-        <div
-          class="flex h-9 w-full max-w-md items-center overflow-hidden rounded-full border border-line bg-page transition-colors focus-within:border-primary"
-        >
-          <button
-            type="submit"
-            class="grid h-full w-9 shrink-0 place-items-center text-content-3 transition-colors hover:text-primary"
-            :aria-label="t('common.search')"
-          >
-            <svg class="h-4 w-4" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round">
-              <circle cx="11" cy="11" r="7" />
-              <path d="m20 20-3.5-3.5" />
-            </svg>
-          </button>
-          <input
-            v-model="keyword"
-            type="search"
-            autocomplete="off"
-            enterkeyhint="search"
-            :placeholder="t('header.searchPlaceholder')"
-            class="h-full w-full min-w-0 bg-transparent pr-3 text-sm outline-none placeholder:text-content-3"
-          />
-        </div>
+        <SearchInput
+          v-model="keyword"
+          class="w-full max-w-md"
+          :placeholder="t('header.searchPlaceholder')"
+          :aria-label="t('common.search')"
+          @submit="submitSearch"
+        />
       </form>
 
       <div class="ml-auto flex items-center gap-3">

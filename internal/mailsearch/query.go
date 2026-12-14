@@ -1,6 +1,7 @@
 package mailsearch
 
 import (
+	"fmt"
 	"strings"
 	"time"
 	"unicode"
@@ -121,6 +122,12 @@ type flagExpr struct{ name string }
 
 func (e flagExpr) Match(c *Candidate) bool {
 	return c != nil && c.Msg != nil && MessageHasFlag(c.Msg, e.name)
+}
+
+type hasAttachmentExpr struct{}
+
+func (hasAttachmentExpr) Match(c *Candidate) bool {
+	return c != nil && len(c.attachmentNamesLower) > 0
 }
 
 type dateExpr struct {
@@ -254,6 +261,11 @@ func Flag(name string) Expr {
 	return flagExpr{name: name}
 }
 
+// HasAttachment 构造“包含附件”条件。
+func HasAttachment() Expr {
+	return hasAttachmentExpr{}
+}
+
 // Date 构造日期范围条件；sent=false 使用 INTERNALDATE（到达时间），
 // sent=true 使用邮件 Date 头。
 func Date(sent bool, since, before time.Time) Expr {
@@ -349,20 +361,168 @@ func ParseSearchTerms(query string) []string {
 	return terms
 }
 
-// WebQuery 是 Web 关键词搜索解析结果：Expr 用于匹配，Terms 用于摘要/
-// 前端高亮。
+// QueryError 是 Web 搜索语法错误，Key 为可本地化的中文模板，Args 为
+// fmt.Sprintf 参数（由 Web handler 通过 i18n.TF 翻译）。
+type QueryError struct {
+	Key  string
+	Args []interface{}
+}
+
+func (e *QueryError) Error() string {
+	return fmt.Sprintf(e.Key, e.Args...)
+}
+
+// WebQuery 是 Web 搜索解析结果：Expr 用于匹配，Terms 用于摘要/前端高亮
+// （只包含文本匹配值，不包含 has:/is: 等布尔条件）。
 type WebQuery struct {
 	Expr  Expr
 	Terms []string
 }
 
-// ParseWebQuery 解析 Web 关键词：空白分词（支持引号短语），多词 AND；
-// 每个关键词匹配主题、收发件人、抄送、可见正文或附件文件名。
-func ParseWebQuery(query string) WebQuery {
-	terms := ParseSearchTerms(query)
-	subs := make([]Expr, 0, len(terms))
-	for _, term := range terms {
-		subs = append(subs, Term(FieldAny, term))
+func tokenizeSearchQuery(query string) []string {
+	runes := []rune(query)
+	tokens := make([]string, 0)
+	var buf strings.Builder
+	inQuote := false
+	for i := 0; i < len(runes); i++ {
+		r := runes[i]
+		if r == '\\' && i+1 < len(runes) && (runes[i+1] == '"' || runes[i+1] == '\\') {
+			buf.WriteRune(runes[i+1])
+			i++
+			continue
+		}
+		if r == '"' || r == '“' || r == '”' {
+			inQuote = !inQuote
+			continue
+		}
+		if unicode.IsSpace(r) && !inQuote {
+			if term := strings.TrimSpace(buf.String()); term != "" {
+				tokens = append(tokens, term)
+			}
+			buf.Reset()
+			continue
+		}
+		buf.WriteRune(r)
 	}
-	return WebQuery{Expr: And(subs...), Terms: terms}
+	if term := strings.TrimSpace(buf.String()); term != "" {
+		tokens = append(tokens, term)
+	}
+	return tokens
+}
+
+func isKnownQueryOperator(op string) bool {
+	switch op {
+	case "from", "to", "cc", "subject", "body", "has", "is":
+		return true
+	default:
+		return false
+	}
+}
+
+func isFlagCondition(value string) (Expr, bool) {
+	switch value {
+	case "unread":
+		return Not(Flag(`\Seen`)), true
+	case "read":
+		return Flag(`\Seen`), true
+	case "flagged", "starred":
+		return Flag(`\Flagged`), true
+	case "unflagged", "unstarred":
+		return Not(Flag(`\Flagged`)), true
+	case "answered":
+		return Flag(`\Answered`), true
+	case "unanswered":
+		return Not(Flag(`\Answered`)), true
+	case "draft":
+		return Flag(`\Draft`), true
+	case "deleted":
+		return Flag(`\Deleted`), true
+	case "undeleted":
+		return Not(Flag(`\Deleted`)), true
+	default:
+		return nil, false
+	}
+}
+
+func appendHighlightTerm(terms []string, seen map[string]bool, term string) []string {
+	term = strings.TrimSpace(term)
+	if term == "" || len(terms) >= maxSearchTerms {
+		return terms
+	}
+	key := strings.ToLower(term)
+	if seen[key] {
+		return terms
+	}
+	seen[key] = true
+	return append(terms, term)
+}
+
+// ParseWebQuery 解析 Web 高级搜索语法：
+//   - 纯关键词：匹配主题/收发件人/抄送/可见正文/附件名
+//   - from:/to:/cc:/subject:/body:：按字段匹配，值支持引号短语
+//   - has:attachment：包含附件
+//   - is:unread/read/flagged/unflagged/answered/unanswered/draft/deleted/undeleted
+//
+// 多个条件之间为 AND；仅包含布尔条件（如 has:attachment）也有效。
+func ParseWebQuery(query string) (WebQuery, error) {
+	tokens := tokenizeSearchQuery(query)
+	conds := make([]Expr, 0, len(tokens))
+	terms := make([]string, 0, len(tokens))
+	seen := make(map[string]bool)
+
+	for _, token := range tokens {
+		if colon := strings.IndexByte(token, ':'); colon > 0 {
+			op := strings.ToLower(token[:colon])
+			value := strings.TrimSpace(token[colon+1:])
+			if isKnownQueryOperator(op) {
+				if value == "" {
+					return WebQuery{}, &QueryError{
+						Key:  "搜索条件 %s 缺少内容",
+						Args: []interface{}{strings.ToLower(token[:colon+1])},
+					}
+				}
+				switch op {
+				case "from":
+					conds = append(conds, Term(FieldFrom, value))
+					terms = appendHighlightTerm(terms, seen, value)
+				case "to":
+					conds = append(conds, Term(FieldTo, value))
+					terms = appendHighlightTerm(terms, seen, value)
+				case "cc":
+					conds = append(conds, Term(FieldCc, value))
+					terms = appendHighlightTerm(terms, seen, value)
+				case "subject":
+					conds = append(conds, Term(FieldSubject, value))
+					terms = appendHighlightTerm(terms, seen, value)
+				case "body":
+					conds = append(conds, Term(FieldBody, value))
+					terms = appendHighlightTerm(terms, seen, value)
+				case "has":
+					if strings.ToLower(value) != "attachment" {
+						return WebQuery{}, &QueryError{
+							Key:  "不支持的搜索条件: %s",
+							Args: []interface{}{token},
+						}
+					}
+					conds = append(conds, HasAttachment())
+				case "is":
+					cond, ok := isFlagCondition(strings.ToLower(value))
+					if !ok {
+						return WebQuery{}, &QueryError{
+							Key:  "不支持的搜索条件: %s",
+							Args: []interface{}{token},
+						}
+					}
+					conds = append(conds, cond)
+				}
+				continue
+			}
+		}
+		conds = append(conds, Term(FieldAny, token))
+		terms = appendHighlightTerm(terms, seen, token)
+	}
+	if len(conds) == 0 {
+		return WebQuery{}, &QueryError{Key: "请输入搜索关键词"}
+	}
+	return WebQuery{Expr: And(conds...), Terms: terms}, nil
 }

@@ -3,46 +3,6 @@ export interface HighlightPart {
   match: boolean
 }
 
-// 与后端 ParseSearchQuery 保持一致的简单分词：空白分隔，引号内保留短语，
-// 大小写不敏感去重，最多 8 个关键词。
-export function parseSearchTerms(query: string): string[] {
-  const terms: string[] = []
-  let buffer = ''
-  let inQuote = false
-  const seen = new Set<string>()
-
-  const flush = () => {
-    const term = buffer.trim()
-    buffer = ''
-    if (!term || terms.length >= 8) {
-      return
-    }
-    const key = term.toLowerCase()
-    if (seen.has(key)) {
-      return
-    }
-    seen.add(key)
-    terms.push(term)
-  }
-
-  for (const char of query) {
-    if (char === '"' || char === '“' || char === '”') {
-      if (inQuote) {
-        flush()
-        inQuote = false
-      } else {
-        inQuote = true
-      }
-    } else if (/\s/.test(char) && !inQuote) {
-      flush()
-    } else {
-      buffer += char
-    }
-  }
-  flush()
-  return terms
-}
-
 function escapeRegExp(value: string): string {
   return value.replace(/[.*+?^${}()|[\]\\]/g, '\\$&')
 }

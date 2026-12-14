@@ -84,6 +84,85 @@ func TestWebSearchSharesMatchingWithIMAP(t *testing.T) {
 	}
 }
 
+func TestWebSearchAdvancedSyntaxAndFolderScope(t *testing.T) {
+	h, stores := newMailTestHandler(t)
+	r := newSearchTestRouter(h)
+
+	inboxUnread := &db.Message{
+		UserID: 1, Folder: "INBOX",
+		FromAddr: "Alice <alice@example.com>", ToAddr: "bob@example.com",
+		Subject: "季度报告", TextBody: "正文内容", Date: time.Now().Add(-time.Hour),
+	}
+	if err := stores.Mails.Create(inboxUnread); err != nil {
+		t.Fatal(err)
+	}
+	if err := stores.Attachments.Create(&db.Attachment{
+		MessageID: inboxUnread.ID, FileName: "report.pdf", FilePath: "a/report.pdf",
+	}); err != nil {
+		t.Fatal(err)
+	}
+	sentRead := &db.Message{
+		UserID: 1, Folder: "Sent",
+		FromAddr: "me@example.com", ToAddr: "bob@example.com",
+		Subject: "季度报告已读", TextBody: "正文内容", IsRead: true,
+		Date: time.Now().Add(-2 * time.Hour),
+	}
+	if err := stores.Mails.Create(sentRead); err != nil {
+		t.Fatal(err)
+	}
+
+	search := func(query string, extra map[string]string) (int, []messageDTO, []string, string) {
+		t.Helper()
+		w := httptest.NewRecorder()
+		r.ServeHTTP(w, httptest.NewRequest(http.MethodGet, searchTestURL(query, extra), nil))
+		var body struct {
+			Items []messageDTO `json:"items"`
+			Terms []string     `json:"terms"`
+			Error string       `json:"error"`
+		}
+		if err := json.Unmarshal(w.Body.Bytes(), &body); err != nil {
+			t.Fatal(err)
+		}
+		return w.Code, body.Items, body.Terms, body.Error
+	}
+
+	// 组合高级语法 + 附件存在判断
+	code, items, terms, _ := search("from:alice has:attachment is:unread", nil)
+	if code != http.StatusOK || len(items) != 1 || items[0].ID != inboxUnread.ID {
+		t.Fatalf("advanced query status=%d items=%+v, want only inbox unread", code, items)
+	}
+	if len(terms) != 1 || terms[0] != "alice" {
+		t.Fatalf("terms = %v, want [alice]", terms)
+	}
+
+	// 仅 has:attachment 也有效，terms 为空数组
+	code, items, terms, _ = search("has:attachment", nil)
+	if code != http.StatusOK || len(items) != 1 || items[0].ID != inboxUnread.ID {
+		t.Fatalf("has:attachment status=%d items=%+v", code, items)
+	}
+	if terms == nil || len(terms) != 0 {
+		t.Fatalf("has:attachment terms = %#v, want []", terms)
+	}
+
+	// 同一语法：全局搜索命中 INBOX+Sent；folder=INBOX 仅当前文件夹
+	code, items, _, _ = search("subject:报告", nil)
+	if code != http.StatusOK || len(items) != 2 {
+		t.Fatalf("global subject query status=%d items=%d, want 2", code, len(items))
+	}
+	code, items, _, _ = search("subject:报告", map[string]string{"folder": "INBOX"})
+	if code != http.StatusOK || len(items) != 1 || items[0].ID != inboxUnread.ID {
+		t.Fatalf("folder subject query status=%d items=%+v, want only INBOX", code, items)
+	}
+
+	// 语法错误返回 400
+	for _, bad := range []string{"from:", "is:unknown", "has:unknown"} {
+		code, _, _, msg := search(bad, nil)
+		if code != http.StatusBadRequest || msg == "" {
+			t.Fatalf("invalid query %q status=%d error=%q, want 400 with message", bad, code, msg)
+		}
+	}
+}
+
 func TestWebSearchValidation(t *testing.T) {
 	h, _ := newMailTestHandler(t)
 	r := newSearchTestRouter(h)

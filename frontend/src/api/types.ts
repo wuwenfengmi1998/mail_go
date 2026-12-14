@@ -121,6 +121,11 @@ export interface Paginated<T> {
   page_size: number
 }
 
+export interface SearchMessagePage extends Paginated<MessageSummary> {
+  query?: string
+  terms?: string[]
+}
+
 export interface AdminDashboard {
   domain_count: number
   user_count: number

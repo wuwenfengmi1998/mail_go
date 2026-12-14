@@ -1,5 +1,12 @@
 import { request, requestBlob } from './http'
-import type { Folder, MessageDetail, MessageSummary, Paginated, RecipientSuggestion } from './types'
+import type {
+  Folder,
+  MessageDetail,
+  MessageSummary,
+  Paginated,
+  RecipientSuggestion,
+  SearchMessagePage,
+} from './types'
 
 export function getFolders(): Promise<{ items: Folder[] }> {
   return request<{ items: Folder[] }>('/folders')
@@ -54,7 +61,7 @@ export interface SearchMessagesParams {
 
 export function searchMessages(
   options: SearchMessagesParams,
-): Promise<Paginated<MessageSummary>> {
+): Promise<SearchMessagePage> {
   const params = new URLSearchParams({
     q: options.q,
     page: String(options.page ?? 1),
@@ -66,7 +73,7 @@ export function searchMessages(
   if (options.includeTrashJunk) {
     params.set('include_trash_junk', '1')
   }
-  return request<Paginated<MessageSummary>>(`/search/messages?${params.toString()}`)
+  return request<SearchMessagePage>(`/search/messages?${params.toString()}`)
 }
 
 export function getMessage(id: number): Promise<MessageDetail> {

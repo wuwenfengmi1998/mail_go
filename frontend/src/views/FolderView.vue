@@ -10,11 +10,12 @@ import {
   restoreMessage,
   searchMessages,
 } from '@/api/mail'
-import type { MessageSummary } from '@/api/types'
+import type { MessageSummary, Paginated } from '@/api/types'
 import ConfirmDialog from '@/components/common/ConfirmDialog.vue'
 import EmptyState from '@/components/common/EmptyState.vue'
 import HighlightText from '@/components/common/HighlightText.vue'
 import PaginationBar from '@/components/common/PaginationBar.vue'
+import SearchInput from '@/components/common/SearchInput.vue'
 import UserAvatar from '@/components/common/UserAvatar.vue'
 import MailLayout from '@/components/layout/MailLayout.vue'
 import FolderPickerDialog from '@/components/mail/FolderPickerDialog.vue'
@@ -22,7 +23,7 @@ import { useFoldersStore } from '@/stores/folders'
 import { useLiveStore } from '@/stores/live'
 import { useSiteStore } from '@/stores/site'
 import { folderLabel, formatShortDate } from '@/utils/format'
-import { parseSearchTerms } from '@/utils/highlight'
+import { isIncompleteSearchInput } from '@/utils/searchSyntax'
 
 const PAGE_SIZE = 20
 
@@ -50,7 +51,7 @@ const queryText = computed(() => {
   const value = route.query.q
   return typeof value === 'string' ? value.trim() : ''
 })
-const terms = computed(() => parseSearchTerms(queryText.value))
+const terms = ref<string[]>([])
 const isTrash = computed(() => folderName.value.toLowerCase() === 'trash')
 const isJunk = computed(() => folderName.value.toLowerCase() === 'junk')
 const isRestorable = computed(() => isTrash.value || isJunk.value)
@@ -99,22 +100,30 @@ async function load(silent = false) {
   if (!silent) {
     loading.value = true
     selected.value = new Set()
+    terms.value = []
   }
   try {
     const keyword = queryText.value
-    const response = keyword
-      ? await searchMessages({
-          q: keyword,
-          folder: folderName.value,
-          page: page.value,
-          pageSize: PAGE_SIZE,
-        })
-      : await getMessages(folderName.value, page.value, PAGE_SIZE)
+    let response: Paginated<MessageSummary>
+    let nextTerms: string[] = []
+    if (keyword) {
+      const searchResponse = await searchMessages({
+        q: keyword,
+        folder: folderName.value,
+        page: page.value,
+        pageSize: PAGE_SIZE,
+      })
+      response = searchResponse
+      nextTerms = searchResponse.terms ?? []
+    } else {
+      response = await getMessages(folderName.value, page.value, PAGE_SIZE)
+    }
     if (request !== loadRequest) {
       return
     }
     messages.value = response.items
     total.value = response.total
+    terms.value = nextTerms
     error.value = ''
     if (silent && selected.value.size) {
       const available = new Set(response.items.map((message) => message.id))
@@ -207,9 +216,16 @@ function onFilterInput() {
   selected.value = new Set()
   if (filterTimer) {
     clearTimeout(filterTimer)
+    filterTimer = undefined
+  }
+  if (isIncompleteSearchInput(filterInput.value)) {
+    return
   }
   filterTimer = setTimeout(() => {
     filterTimer = undefined
+    if (isIncompleteSearchInput(filterInput.value)) {
+      return
+    }
     applyFilter()
   }, 300)
 }
@@ -370,20 +386,14 @@ function displayAddress(message: MessageSummary): string {
     <section class="flex min-h-[calc(100vh-9.5rem)] flex-col overflow-hidden rounded-2xl bg-surface shadow-sm ring-1 ring-line">
       <header class="relative z-10 flex shrink-0 flex-wrap items-center gap-2 border-b border-line px-4 py-3 sm:px-5">
         <h1 class="mr-auto text-base font-semibold">{{ title }}</h1>
-        <div class="flex h-8 w-40 items-center gap-2 rounded-full border border-line bg-page px-3 sm:w-56">
-          <svg class="h-3.5 w-3.5 text-content-3" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round">
-            <circle cx="11" cy="11" r="7" />
-            <path d="m20 20-3.5-3.5" />
-          </svg>
-          <input
-            v-model="filterInput"
-            type="search"
-            :placeholder="t('mail.search.inFolderPlaceholder', { name: title })"
-            class="h-full w-full bg-transparent text-xs outline-none placeholder:text-content-3"
-            @input="onFilterInput"
-            @keydown.enter.prevent="applyFilter"
-          />
-        </div>
+        <SearchInput
+          v-model="filterInput"
+          size="sm"
+          class="w-40 sm:w-56"
+          :placeholder="t('mail.search.inFolderPlaceholder', { name: title })"
+          @input="onFilterInput"
+          @submit="applyFilter"
+        />
         <RouterLink
           v-if="queryText"
           :to="{ name: 'search', query: { q: queryText } }"

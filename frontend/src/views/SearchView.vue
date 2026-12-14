@@ -13,7 +13,6 @@ import { useFoldersStore } from '@/stores/folders'
 import { useLiveStore } from '@/stores/live'
 import { useSiteStore } from '@/stores/site'
 import { folderLabel, formatShortDate } from '@/utils/format'
-import { parseSearchTerms } from '@/utils/highlight'
 
 const PAGE_SIZE = 20
 
@@ -40,7 +39,7 @@ const page = computed(() => {
   const value = Number(route.query.page)
   return Number.isFinite(value) && value > 0 ? value : 1
 })
-const terms = computed(() => parseSearchTerms(queryText.value))
+const terms = ref<string[]>([])
 
 let loadRequest = 0
 
@@ -51,6 +50,7 @@ async function load(silent = false) {
     messages.value = []
     total.value = 0
     error.value = ''
+    terms.value = []
     loading.value = false
     return
   }
@@ -58,6 +58,7 @@ async function load(silent = false) {
     loading.value = true
     messages.value = []
     total.value = 0
+    terms.value = []
   }
   try {
     const response = await searchMessages({
@@ -72,12 +73,14 @@ async function load(silent = false) {
     }
     messages.value = response.items
     total.value = response.total
+    terms.value = response.terms ?? []
     error.value = ''
   } catch (err) {
     if (request !== loadRequest) {
       return
     }
     if (!silent) {
+      terms.value = []
       error.value = err instanceof Error ? err.message : t('common.network')
     }
   } finally {
