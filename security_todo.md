@@ -345,3 +345,53 @@
 5. ~~#22（OAuth2 verified）~~ 已完成 2026-08-28；~~#25（明文认证限制）~~ 已完成 2026-08-28
 6. #26 加固清单按需排期（五项独立，逐项决策）
 7. ~~#27（存量丢失更新）~~ 已完成 2026-08-28
+
+## 第四轮（2026-12-14）
+
+### 28. TLS 初始化失败时协议仍允许明文密码认证
+
+- [x] 位置：`main.go`（`newTLSCertLoader` 失败返回 nil）、`internal/smtp_server/server.go`、`internal/imap_server/server.go`、`internal/imap_server/session.go`、`internal/pop3_server/server.go`
+- 现状：证书加载失败后普通监听器继续启动；SMTP/IMAP 以 `tlsConfig == nil` 判定 `AllowInsecureAuth`/`InsecureAuth`，POP3 检查带 `tlsLoader != nil`，导致 TLS 不可用时明文密码认证仍被放行，邮箱密码可能被窃听。
+- 修复：
+  - [x] SMTP `AllowInsecureAuth` 恒为 false；入站端口（25）不再提供 AUTH，客户端认证只走提交端口 587/465（TLS loader 不可用时这两个监听器本身无法启动）。
+  - [x] IMAP `InsecureAuth` 改为 `cfg.AllowInsecureAuth`，默认 false；`Login` 去掉 `tlsLoader != nil` 与回环例外。
+  - [x] POP3 `PASS` 去掉 `tlsLoader != nil` 与回环例外；`CAPA` 的 STLS 宣告以 loader 是否可用为准。
+  - [x] TLS 不可用时 SMTP 入站投递仍可用；IMAP/POP3 明文登录默认被拒。
+- 验证：
+  - [x] SMTP 入站端口 AuthMechanisms 为空、AUTH 被拒；提交端口保留 PLAIN（`TestInboundAuthDisabledOnInboundPort`）。
+  - [x] TLS loader 为空时 IMAP 明文 LOGIN 被拒（`TestPlaintextLoginRejectedWithoutTLS`）。
+  - [x] TLS loader 为空时 POP3 明文 PASS 被拒（`TestPlainAuthRejectedWhenTLSUnavailable`）。
+
+### 29. SMTP 入站配额未覆盖原始邮件和正文
+
+- [x] 位置：`internal/smtp_server/server.go`（`reserveLocalQuota`/`saveMessage`）、`internal/store/purge.go`
+- 现状：入站只按附件预扣配额；无附件时直接跳过预扣，但 `RawData`/`TextBody`/`HtmlBody` 仍写入数据库。外部匿名发件人可持续投递无附件邮件耗尽共享磁盘；永久删除时也只退附件配额。
+- 修复：
+  - [x] `Message` 新增 `SizeBytes`（`RawData + TextBody + HtmlBody`），附件仍按 `Attachment.FileSize` 单独计量。
+  - [x] 入站预扣量改为“邮件记录字节 + 附件”；无附件也不再跳过；重复 RCPT 按实际投递份数计费。
+  - [x] `saveMessage` 返回实际落库总字节数（含 `SizeBytes`），投递失败/部分落库由 `reconcileQuota` 退还差额。
+  - [x] `PurgeMessages` 永久删除时退还 `SizeBytes` 与附件配额。
+  - [x] 附件文件写入成功但记录创建失败时删除孤儿文件。
+- 验证：
+  - [x] 无附件正文超配额 → 452 拒收（`TestInboundQuotaRejectsAttachmentlessMessage`）。
+  - [x] 无附件正文按实际持久化计费，永久删除后退回（`TestInboundQuotaChargesBodyAndPurgeRefunds`）。
+  - [x] 重复 RCPT 按份数预扣（`TestInboundDuplicateRcptChargesEachCopy`）。
+  - [x] 现有入站/发送/转发测试全量通过。
+- 兼容：存量邮件 `SizeBytes=0`，不回溯正文配额；仅新投递开始计量。
+
+### 30. Web 会话无法服务端撤销，滑动续期可绕过 7 天绝对过期
+
+- [x] 位置：`internal/web/server.go`（纯客户端 cookie 会话）、`internal/web/middleware/auth.go`、`internal/web/handlers/auth.go`
+- 现状：退出只清当前浏览器 cookie，被复制的 cookie 在有效期内仍可认证；改密不撤销旧会话；滑动续期每 12 小时改写 `loginAt`，持续活跃的会话可无限延长。
+- 修复：
+  - [x] 新增 `web_sessions` 表（`ID/UserID/LoginAt/RenewedAt/ExpiresAt`）与 `WebSessionStore`；cookie 只保存随机 `sessionID`，服务端记录为权威状态。
+  - [x] 登录创建会话；退出删除当前会话行；改密在事务内更新密码、删除该用户全部会话并换发新会话；管理员重置密码/禁用/删除用户时撤销对应会话。
+  - [x] `AuthMiddleware` 校验数据库行；绝对过期只看 `ExpiresAt`（`LoginAt + 7d`）；滑动续期只更新 `RenewedAt`，不再改写 `LoginAt`。
+  - [x] 过期行在登录/访问时清理。
+- 验证：
+  - [x] 退出后复用旧 cookie → 401（`TestLogoutRevokesCopiedSession`）。
+  - [x] 改密后其他客户端/旧 cookie → 401，当前浏览器换发新会话仍可用（`TestPasswordChangeRevokesOldSessions`）。
+  - [x] 滑动续期后 `LoginAt`/`ExpiresAt` 不变、`RenewedAt` 更新（`TestSessionSlidingRenewalKeepsAbsoluteExpiry`）。
+  - [x] 8 天前登录且刚续期的会话仍被拒（`TestSessionAbsoluteExpiryForcesRelogin`）。
+  - [x] 无 `sessionID` 的旧 cookie 被拒（`TestSessionWithoutServerIDRejected`）。
+- 部署注意：升级后旧 Web cookie 无服务端记录，所有用户需重新登录。

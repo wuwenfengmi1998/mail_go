@@ -6,6 +6,7 @@ package web
 import (
 	"net/http"
 	"net/http/httptest"
+	"net/url"
 	"path/filepath"
 	"strings"
 	"testing"
@@ -17,6 +18,7 @@ import (
 	"mail_go/internal/events"
 	"mail_go/internal/storage"
 	"mail_go/internal/store"
+	"mail_go/internal/websession"
 
 	"github.com/gorilla/securecookie"
 	"golang.org/x/crypto/bcrypt"
@@ -24,22 +26,28 @@ import (
 	"gorm.io/gorm"
 )
 
-func newTestStores(t *testing.T) *store.Stores {
+func newTestStores(t *testing.T) (*store.Stores, *gorm.DB) {
 	t.Helper()
 	gdb, err := gorm.Open(sqlite.Open(filepath.Join(t.TempDir(), "test.db")), &gorm.Config{})
 	if err != nil {
 		t.Fatalf("open sqlite: %v", err)
 	}
-	if err := gdb.AutoMigrate(&db.User{}, &db.Domain{}, &db.Message{}, &db.Attachment{}, &db.BanEntry{}, &db.OutboundMessage{}, &db.ProtocolLog{}, &db.Mailbox{}, &db.MailboxState{}, &db.ForwardingRule{}, &db.AutoReplyRule{}, &db.AutoClassifyRule{}); err != nil {
+	if err := gdb.AutoMigrate(&db.User{}, &db.Domain{}, &db.Message{}, &db.Attachment{}, &db.BanEntry{}, &db.OutboundMessage{}, &db.ProtocolLog{}, &db.Mailbox{}, &db.MailboxState{}, &db.ForwardingRule{}, &db.AutoReplyRule{}, &db.AutoClassifyRule{}, &db.WebSession{}); err != nil {
 		t.Fatalf("migrate: %v", err)
 	}
-	return store.NewStores(gdb)
+	return store.NewStores(gdb), gdb
 }
 
 func newTestWebServer(t *testing.T, secretKey string) (*WebServer, *store.Stores) {
 	t.Helper()
+	ws, stores, _ := newTestWebServerWithDB(t, secretKey)
+	return ws, stores
+}
 
-	stores := newTestStores(t)
+func newTestWebServerWithDB(t *testing.T, secretKey string) (*WebServer, *store.Stores, *gorm.DB) {
+	t.Helper()
+
+	stores, gdb := newTestStores(t)
 
 	domain := &db.Domain{Name: "example.com", SmtpPort: 25, ImapPort: 143, Pop3Port: 110}
 	if err := stores.Domains.Create(domain); err != nil {
@@ -67,7 +75,7 @@ func newTestWebServer(t *testing.T, secretKey string) (*WebServer, *store.Stores
 	if err != nil {
 		t.Fatalf("NewWebServer: %v", err)
 	}
-	return ws, stores
+	return ws, stores, gdb
 }
 
 func TestSessionSignedWithConfiguredSecretKey(t *testing.T) {
@@ -157,7 +165,7 @@ func TestLegacyHardcodedKeyCannotForgeSession(t *testing.T) {
 }
 
 func TestNewWebServerRejectsBadSecretKeys(t *testing.T) {
-	stores := newTestStores(t)
+	stores, _ := newTestStores(t)
 	baseDir := t.TempDir()
 	attStorage := storage.NewAttachmentStorage(filepath.Join(baseDir, "attachments"))
 
@@ -194,26 +202,40 @@ func encodeSessionCookie(t *testing.T, secretKey string, values map[interface{}]
 }
 
 // authCookieValues 构造 AuthMiddleware 可识别的最小会话内容。
-func authCookieValues(userID uint, loginAt int64) map[interface{}]interface{} {
+func authCookieValues(userID uint, sessionID string) map[interface{}]interface{} {
 	return map[interface{}]interface{}{
-		"userID":    userID,
-		"userEmail": "alice@example.com",
-		"isAdmin":   false,
-		"loginAt":   loginAt,
+		"userID":             userID,
+		"userEmail":          "alice@example.com",
+		"isAdmin":            false,
+		websession.CookieKey: sessionID,
 	}
 }
 
-// P3 #16：会话绝对过期（7 天）后强制重新登录。
-func TestSessionAbsoluteExpiryForcesRelogin(t *testing.T) {
-	const key = "0123456789abcdef0123456789abcdef"
-	ws, _ := newTestWebServer(t, key)
-	srv := httptest.NewServer(ws.Handler())
-	defer srv.Close()
+// createTestSession 直接写入一条服务端会话记录（绕过登录流程，用于
+// 构造绝对过期/滑动续期等时间场景）。
+func createTestSession(t *testing.T, gdb *gorm.DB, userID uint, loginAt, renewedAt, expiresAt time.Time) *db.WebSession {
+	t.Helper()
+	id, err := websession.NewID()
+	if err != nil {
+		t.Fatal(err)
+	}
+	sess := &db.WebSession{
+		ID:        id,
+		UserID:    userID,
+		LoginAt:   loginAt,
+		RenewedAt: renewedAt,
+		ExpiresAt: expiresAt,
+	}
+	if err := gdb.Create(sess).Error; err != nil {
+		t.Fatalf("create session: %v", err)
+	}
+	return sess
+}
 
-	expired := time.Now().Add(-8 * 24 * time.Hour).Unix()
-	cookie := encodeSessionCookie(t, key, authCookieValues(1, expired))
-
-	req, _ := http.NewRequest(http.MethodGet, srv.URL+"/api/me", nil)
+// requestWithCookie 使用指定原始 cookie 发起请求，不自动跳转。
+func requestWithCookie(t *testing.T, method, url, cookie string) *http.Response {
+	t.Helper()
+	req, _ := http.NewRequest(method, url, nil)
 	req.AddCookie(&http.Cookie{Name: "mail_go_session", Value: cookie})
 	client := &http.Client{CheckRedirect: func(req *http.Request, via []*http.Request) error {
 		return http.ErrUseLastResponse
@@ -222,32 +244,186 @@ func TestSessionAbsoluteExpiryForcesRelogin(t *testing.T) {
 	if err != nil {
 		t.Fatalf("request: %v", err)
 	}
+	return resp
+}
+
+// P3 #16：会话绝对过期（7 天）后强制重新登录；即使最近刚续期也不行。
+func TestSessionAbsoluteExpiryForcesRelogin(t *testing.T) {
+	const key = "0123456789abcdef0123456789abcdef"
+	ws, _, gdb := newTestWebServerWithDB(t, key)
+	srv := httptest.NewServer(ws.Handler())
+	defer srv.Close()
+
+	now := time.Now()
+	sess := createTestSession(t, gdb, 1,
+		now.Add(-8*24*time.Hour), // 首次登录 8 天前
+		now.Add(-time.Hour),      // 刚续期过
+		now.Add(-24*time.Hour),   // 绝对过期时间已过
+	)
+	cookie := encodeSessionCookie(t, key, authCookieValues(1, sess.ID))
+
+	resp := requestWithCookie(t, http.MethodGet, srv.URL+"/api/me", cookie)
 	defer resp.Body.Close()
 	if resp.StatusCode != http.StatusUnauthorized {
 		t.Fatalf("expired session should be rejected with 401, got %d", resp.StatusCode)
+	}
+	if _, err := ws.stores.WebSessions.Get(sess.ID); err == nil {
+		t.Fatal("expired session row should be deleted")
 	}
 }
 
 // P3 #16：未过期会话（含滑动续期窗口内）正常访问。
 func TestSessionWithinExpiryWorks(t *testing.T) {
 	const key = "0123456789abcdef0123456789abcdef"
+	ws, _, gdb := newTestWebServerWithDB(t, key)
+	srv := httptest.NewServer(ws.Handler())
+	defer srv.Close()
+
+	now := time.Now()
+	sess := createTestSession(t, gdb, 1,
+		now.Add(-time.Hour),
+		now.Add(-time.Hour),
+		now.Add(6*24*time.Hour),
+	)
+	cookie := encodeSessionCookie(t, key, authCookieValues(1, sess.ID))
+
+	resp := requestWithCookie(t, http.MethodGet, srv.URL+"/api/me", cookie)
+	defer resp.Body.Close()
+	if resp.StatusCode != http.StatusOK {
+		t.Fatalf("fresh session should access /api/me, got %d", resp.StatusCode)
+	}
+}
+
+// 滑动续期只能更新 renewedAt，不能改写 loginAt/expiresAt。
+func TestSessionSlidingRenewalKeepsAbsoluteExpiry(t *testing.T) {
+	const key = "0123456789abcdef0123456789abcdef"
+	ws, _, gdb := newTestWebServerWithDB(t, key)
+	srv := httptest.NewServer(ws.Handler())
+	defer srv.Close()
+
+	now := time.Now()
+	loginAt := now.Add(-2 * 24 * time.Hour)
+	expiresAt := loginAt.Add(websession.AbsoluteMaxAge)
+	renewedAt := now.Add(-13 * time.Hour)
+	sess := createTestSession(t, gdb, 1, loginAt, renewedAt, expiresAt)
+
+	cookie := encodeSessionCookie(t, key, authCookieValues(1, sess.ID))
+	resp := requestWithCookie(t, http.MethodGet, srv.URL+"/api/me", cookie)
+	defer resp.Body.Close()
+	if resp.StatusCode != http.StatusOK {
+		t.Fatalf("active session should access /api/me, got %d", resp.StatusCode)
+	}
+
+	var got db.WebSession
+	if err := gdb.Where("id = ?", sess.ID).First(&got).Error; err != nil {
+		t.Fatal(err)
+	}
+	if got.LoginAt.Sub(loginAt).Abs() > time.Second {
+		t.Fatalf("loginAt changed by renewal: %v -> %v", loginAt, got.LoginAt)
+	}
+	if got.ExpiresAt.Sub(expiresAt).Abs() > time.Second {
+		t.Fatalf("expiresAt changed by renewal: %v -> %v", expiresAt, got.ExpiresAt)
+	}
+	if !got.RenewedAt.After(renewedAt) {
+		t.Fatalf("renewedAt not updated: %v -> %v", renewedAt, got.RenewedAt)
+	}
+}
+
+// 旧版没有 sessionID 的 cookie 必须被拒绝，不能靠 loginAt 继续使用。
+func TestSessionWithoutServerIDRejected(t *testing.T) {
+	const key = "0123456789abcdef0123456789abcdef"
 	ws, _ := newTestWebServer(t, key)
 	srv := httptest.NewServer(ws.Handler())
 	defer srv.Close()
 
-	cookie := encodeSessionCookie(t, key, authCookieValues(1, time.Now().Add(-time.Hour).Unix()))
-
-	req, _ := http.NewRequest(http.MethodGet, srv.URL+"/api/me", nil)
-	req.AddCookie(&http.Cookie{Name: "mail_go_session", Value: cookie})
-	client := &http.Client{CheckRedirect: func(req *http.Request, via []*http.Request) error {
-		return http.ErrUseLastResponse
-	}}
-	resp, err := client.Do(req)
-	if err != nil {
-		t.Fatalf("request: %v", err)
-	}
+	cookie := encodeSessionCookie(t, key, map[interface{}]interface{}{
+		"userID":    uint(1),
+		"userEmail": "alice@example.com",
+		"isAdmin":   false,
+	})
+	resp := requestWithCookie(t, http.MethodGet, srv.URL+"/api/me", cookie)
 	defer resp.Body.Close()
+	if resp.StatusCode != http.StatusUnauthorized {
+		t.Fatalf("cookie without sessionID should be rejected, got %d", resp.StatusCode)
+	}
+}
+
+// 退出后复用被复制出去的旧 cookie 必须失效。
+func TestLogoutRevokesCopiedSession(t *testing.T) {
+	const key = "0123456789abcdef0123456789abcdef"
+	ws, _, _ := newTestWebServerWithDB(t, key)
+	srv := httptest.NewServer(ws.Handler())
+	defer srv.Close()
+
+	client := loginClient(t, srv, "alice@example.com", "test-password-123")
+	u, _ := url.Parse(srv.URL)
+	var copied string
+	for _, c := range client.Jar.Cookies(u) {
+		if c.Name == "mail_go_session" {
+			copied = c.Value
+		}
+	}
+	if copied == "" {
+		t.Fatal("login should set session cookie")
+	}
+
+	resp := apiRequest(t, client, http.MethodPost, srv.URL+"/api/auth/logout", nil, "")
+	resp.Body.Close()
+	if resp.StatusCode != http.StatusNoContent {
+		t.Fatalf("logout status = %d, want 204", resp.StatusCode)
+	}
+
+	resp = requestWithCookie(t, http.MethodGet, srv.URL+"/api/me", copied)
+	defer resp.Body.Close()
+	if resp.StatusCode != http.StatusUnauthorized {
+		t.Fatalf("copied cookie should be revoked after logout, got %d", resp.StatusCode)
+	}
+}
+
+// 改密后其他浏览器/被复制的旧 cookie 失效，当前浏览器换发新会话仍可用。
+func TestPasswordChangeRevokesOldSessions(t *testing.T) {
+	const key = "0123456789abcdef0123456789abcdef"
+	ws, _, _ := newTestWebServerWithDB(t, key)
+	srv := httptest.NewServer(ws.Handler())
+	defer srv.Close()
+
+	clientA := loginClient(t, srv, "alice@example.com", "test-password-123")
+	clientB := loginClient(t, srv, "alice@example.com", "test-password-123")
+
+	u, _ := url.Parse(srv.URL)
+	var oldA string
+	for _, c := range clientA.Jar.Cookies(u) {
+		if c.Name == "mail_go_session" {
+			oldA = c.Value
+		}
+	}
+	if oldA == "" {
+		t.Fatal("login should set session cookie")
+	}
+
+	resp := apiRequest(t, clientA, http.MethodPut, srv.URL+"/api/me/password",
+		strings.NewReader(`{"old_password":"test-password-123","new_password":"new-password-123","confirm_password":"new-password-123"}`),
+		"application/json")
+	resp.Body.Close()
+	if resp.StatusCode != http.StatusNoContent {
+		t.Fatalf("change password status = %d, want 204", resp.StatusCode)
+	}
+
+	resp = apiRequest(t, clientB, http.MethodGet, srv.URL+"/api/me", nil, "")
+	resp.Body.Close()
+	if resp.StatusCode != http.StatusUnauthorized {
+		t.Fatalf("other session should be revoked, got %d", resp.StatusCode)
+	}
+
+	resp = apiRequest(t, clientA, http.MethodGet, srv.URL+"/api/me", nil, "")
+	resp.Body.Close()
 	if resp.StatusCode != http.StatusOK {
-		t.Fatalf("fresh session should access /api/me, got %d", resp.StatusCode)
+		t.Fatalf("current browser should keep working with rotated session, got %d", resp.StatusCode)
+	}
+
+	resp = requestWithCookie(t, http.MethodGet, srv.URL+"/api/me", oldA)
+	defer resp.Body.Close()
+	if resp.StatusCode != http.StatusUnauthorized {
+		t.Fatalf("old copied cookie should be revoked after password change, got %d", resp.StatusCode)
 	}
 }

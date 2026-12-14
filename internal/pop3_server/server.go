@@ -204,10 +204,10 @@ func (s *POP3Server) handleConn(conn net.Conn, port int) {
 			authUsername = arg
 			authUser, messages, deleted = s.handleUSER(conn, arg, authUser)
 		case "PASS":
-			// 明文认证限制（与 SMTP 的 AllowInsecureAuth 语义一致）：配置了
-			// TLS 且来源非本机回环时，必须先 STLS 再认证，防止密码被网络
-			// 窃听；allow_insecure_auth 配置可显式放行旧客户端。
-			if !tlsActive && !s.cfg.AllowInsecureAuth && s.tlsLoader != nil && !store.IsLoopbackIP(clientIP) {
+			// 明文认证限制：非 TLS 连接必须先 STLS 再认证，防止密码被
+			// 网络窃听；TLS 不可用时同样拒绝。allow_insecure_auth 配置
+			// 可显式放行旧客户端（回环来源也不再默认例外）。
+			if !tlsActive && !s.cfg.AllowInsecureAuth {
 				authFailReason = "明文认证被拒绝（需先 STLS）"
 				sendResponse(conn, "-ERR TLS required: use STLS before authentication")
 				continue
@@ -343,7 +343,7 @@ func (s *POP3Server) handleCAPA(conn net.Conn, tlsActive bool) {
 	sendResponse(conn, "TOP")
 	sendResponse(conn, "UIDL")
 	sendResponse(conn, "RESP-CODES")
-	if !tlsActive && s.cfg.TLSCert != "" && s.cfg.TLSKey != "" {
+	if !tlsActive && s.tlsLoader != nil {
 		sendResponse(conn, "STLS")
 	}
 	sendResponse(conn, ".")

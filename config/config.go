@@ -84,8 +84,8 @@ type IMAPConfig struct {
 	TLSCert string `toml:"tls_cert"`
 	TLSKey  string `toml:"tls_key"`
 	// AllowInsecureAuth 允许非 TLS 明文认证（仅限内网兼容场景显式开启）。
-	// 默认 false：配置了 TLS 时，非回环来源必须先 STARTTLS 再 LOGIN
-	//（与 SMTP 的 AllowInsecureAuth 语义一致）。
+	// 默认 false：必须先 STARTTLS 再 LOGIN（含回环来源）；TLS 不可用时
+	// 密码认证一律拒绝。
 	AllowInsecureAuth bool `toml:"allow_insecure_auth"`
 }
 
@@ -96,7 +96,8 @@ type POP3Config struct {
 	TLSCert string `toml:"tls_cert"`
 	TLSKey  string `toml:"tls_key"`
 	// AllowInsecureAuth 允许非 TLS 明文认证（仅限内网兼容场景显式开启）。
-	// 默认 false：配置了 TLS 时，非回环来源必须先 STLS 再认证。
+	// 默认 false：必须先 STLS 再认证（含回环来源）；TLS 不可用时密码
+	// 认证一律拒绝。
 	AllowInsecureAuth bool `toml:"allow_insecure_auth"`
 }
 

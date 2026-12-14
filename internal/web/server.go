@@ -125,6 +125,8 @@ func NewWebServer(cfg config.WebConfig, stores *store.Stores, attStorage *storag
 		return nil, fmt.Errorf("设置可信代理失败: %w", err)
 	}
 
+	// cookie 只保存经签名的 sessionID；会话状态在 web_sessions 表，
+	// 退出/改密可在服务端立即撤销被复制的 cookie。
 	cookieStore := cookie.NewStore([]byte(cfg.SecretKey))
 	cookieStore.Options(sessions.Options{
 		HttpOnly: true,

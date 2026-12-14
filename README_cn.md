@@ -125,8 +125,9 @@ protocol_log_keep_days = 30                # SMTP/IMAP/POP3 协议调用日志�
                                            # 超出后由后台任务自动清理；0 表示不清理
 
 [smtp]
-addr = ":25"                               # SMTP 明文端口
-tls_addr = ":465"                          # SMTPS 端口（需配置 TLS 证书）
+addr = ":25"                               # SMTP 入站端口（服务器间投递，不接受 AUTH）
+tls_addr = ":465"                          # SMTPS 提交端口（隐式 TLS）
+submission_addr = ":587"                   # SMTP 提交端口（STARTTLS + AUTH）
 domain = "example.com"                     # 邮件域名
 tls_cert = ""                             # TLS 证书路径（留空则不启用 TLS）
 tls_key = ""                              # TLS 私钥路径
@@ -140,12 +141,14 @@ addr = ":143"                              # IMAP 明文端口
 tls_addr = ":993"                          # IMAPS 端口
 tls_cert = ""
 tls_key = ""
+allow_insecure_auth = false                # 旧客户端明文 LOGIN 显式兼容开关
 
 [pop3]
 addr = ":110"                              # POP3 明文端口
 tls_addr = ":995"                          # POP3S 端口
 tls_cert = ""
 tls_key = ""
+allow_insecure_auth = false                # 旧客户端明文 PASS 显式兼容开关
 
 [auth]
 oauth2_enabled = false                     # 是否启用 OAuth2 登录
@@ -239,6 +242,8 @@ MAILGO_SECRET_KEY="$(openssl rand -hex 32)" mail_go
 
 要求：长度至少 16 字节；留空时由配置文件提供（首次启动自动生成）。更换密钥后所有已登录会话立即失效，用户需重新登录。
 
+Web 登录会话在服务端 `web_sessions` 表持久化，首次登录起固定 7 天绝对有效期；滑动续期只更新最近续期时间，不会延长绝对有效期。退出只撤销当前浏览器会话，改密会撤销全部旧会话并给当前浏览器换发新会话，因此被复制的 cookie 在退出或改密后立即失效。升级到服务端会话版本后，所有存量 Web 用户需重新登录。
+
 Nginx 反向代理配置：
 
 ```nginx
@@ -292,6 +297,8 @@ tls_key = "/etc/mail_go/certs/server.key"
 ```
 
 配置 TLS 后，系统会自动启动对应的加密端口（465/993/995）。管理后台添加域名时勾选 TLS 会自动切换端口号。
+
+> **密码认证必须使用 TLS。** 25 端口只接收服务器间投递，不提供 AUTH；客户端发信认证统一走 587/465。证书初始化失败时，SMTP 入站投递仍可用，但 SMTP AUTH 与 IMAP/POP3 密码登录会被拒绝。内网旧客户端可在 `[imap]`/`[pop3]` 显式配置 `allow_insecure_auth = true` 放行明文认证（含回环来源）；SMTP 不提供明文认证开关。
 
 > 可用 Let's Encrypt 获取免费证书：
 > ```bash

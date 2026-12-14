@@ -195,10 +195,12 @@ var imapCaps = imap.CapSet{
 func (s *IMAPServer) newServer(addr string, tlsConfig *tls.Config) *imapserver.Server {
 	port := portOf(addr)
 	srv := imapserver.New(&imapserver.Options{
-		Caps:         imapCaps,
-		NewSession:   s.newSessionFactory(port),
-		TLSConfig:    tlsConfig,
-		InsecureAuth: tlsConfig == nil,
+		Caps:       imapCaps,
+		NewSession: s.newSessionFactory(port),
+		TLSConfig:  tlsConfig,
+		// 默认禁止明文认证；TLS 不可用时普通监听器仍可启动，但客户端
+		// 无法登录。仅 allow_insecure_auth=true 时显式放行明文认证。
+		InsecureAuth: s.cfg.AllowInsecureAuth,
 	})
 	return srv
 }

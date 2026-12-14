@@ -1,42 +1,19 @@
 package middleware
 
 import (
+	"errors"
+	"log"
 	"net/http"
 	"time"
 
 	"mail_go/internal/db"
 	"mail_go/internal/i18n"
 	"mail_go/internal/store"
+	"mail_go/internal/websession"
 
 	"github.com/gin-contrib/sessions"
 	"github.com/gin-gonic/gin"
 )
-
-const (
-	// sessionAbsoluteMaxAge 会话绝对过期时间：超过后强制重新登录。
-	sessionAbsoluteMaxAge = 7 * 24 * time.Hour
-	// sessionSlidingRefresh 滑动续期阈值：距上次刷新超过该时长则更新
-	// loginAt 并写回 cookie，保持活跃用户不中断（约 12 小时写回一次）。
-	sessionSlidingRefresh = 12 * time.Hour
-)
-
-// sessionInt64 兼容不同底层 session store 解码出的整数类型。
-func sessionInt64(v interface{}) (int64, bool) {
-	switch n := v.(type) {
-	case int64:
-		return n, true
-	case int:
-		return int64(n), true
-	case uint:
-		return int64(n), true
-	case uint64:
-		return int64(n), true
-	case float64:
-		return int64(n), true
-	default:
-		return 0, false
-	}
-}
 
 func unauthenticated(c *gin.Context, lang string) {
 	c.AbortWithStatusJSON(http.StatusUnauthorized, gin.H{
@@ -45,34 +22,31 @@ func unauthenticated(c *gin.Context, lang string) {
 	})
 }
 
-// AuthMiddleware checks for a valid session and loads the current user
-// into the Gin context. API requests receive JSON 401 instead of a redirect.
+// AuthMiddleware checks for a valid server-side session and loads the current
+// user into the Gin context. API requests receive JSON 401 instead of a
+// redirect.
+//
+// 会话的绝对过期时间只看数据库中的 LoginAt/ExpiresAt；滑动续期只更新
+// RenewedAt，永远不会延长绝对有效期。服务端不存在该会话（已退出、改密
+// 撤销、过期清理）时，被复制的 cookie 也立即失效。
 func AuthMiddleware(stores *store.Stores) gin.HandlerFunc {
 	return func(c *gin.Context) {
 		lang := i18n.FromAcceptLanguage(c.GetHeader("Accept-Language"))
 		session := sessions.Default(c)
-		userID := session.Get("userID")
-		if userID == nil {
+
+		clearSession := func() {
+			session.Clear()
+			_ = session.Save()
+		}
+
+		userIDValue := session.Get("userID")
+		if userIDValue == nil {
 			unauthenticated(c, lang)
 			return
 		}
 
-		if loginAt, ok := sessionInt64(session.Get("loginAt")); ok {
-			elapsed := time.Since(time.Unix(loginAt, 0))
-			if elapsed > sessionAbsoluteMaxAge {
-				session.Clear()
-				_ = session.Save()
-				unauthenticated(c, lang)
-				return
-			}
-			if elapsed > sessionSlidingRefresh {
-				session.Set("loginAt", time.Now().Unix())
-				_ = session.Save()
-			}
-		}
-
 		var id uint
-		switch v := userID.(type) {
+		switch v := userIDValue.(type) {
 		case uint:
 			id = v
 		case int:
@@ -82,16 +56,66 @@ func AuthMiddleware(stores *store.Stores) gin.HandlerFunc {
 		case float64:
 			id = uint(v)
 		default:
-			session.Clear()
-			_ = session.Save()
+			clearSession()
 			unauthenticated(c, lang)
 			return
 		}
 
+		sessionID, _ := session.Get(websession.CookieKey).(string)
+		if sessionID == "" {
+			clearSession()
+			unauthenticated(c, lang)
+			return
+		}
+
+		webSession, err := stores.WebSessions.Get(sessionID)
+		if err != nil {
+			if errors.Is(err, store.ErrWebSessionNotFound) {
+				clearSession()
+				unauthenticated(c, lang)
+				return
+			}
+			// 数据库故障不能把所有人误登出，交给上层返回 500。
+			log.Printf("web: 查询会话失败: %v", err)
+			c.AbortWithStatusJSON(http.StatusInternalServerError, gin.H{
+				"error": i18n.T(lang, "会话保存失败，请重试"),
+				"code":  "session_check_failed",
+			})
+			return
+		}
+		if webSession.UserID != id {
+			_ = stores.WebSessions.Delete(sessionID)
+			clearSession()
+			unauthenticated(c, lang)
+			return
+		}
+
+		now := time.Now()
+		if !now.Before(webSession.ExpiresAt) {
+			_ = stores.WebSessions.Delete(sessionID)
+			clearSession()
+			unauthenticated(c, lang)
+			return
+		}
+		if now.Sub(webSession.RenewedAt) > websession.SlidingRefresh {
+			if err := stores.WebSessions.Touch(sessionID, now); err != nil {
+				log.Printf("web: 更新会话续期时间失败: %v", err)
+			} else {
+				session.Set("renewedAt", now.Unix())
+				_ = session.Save()
+			}
+		}
+
 		user, err := stores.Users.GetByID(id)
 		if err != nil {
-			session.Clear()
-			_ = session.Save()
+			_ = stores.WebSessions.Delete(sessionID)
+			clearSession()
+			unauthenticated(c, lang)
+			return
+		}
+		if !user.IsActive {
+			_ = stores.WebSessions.Delete(sessionID)
+			clearSession()
 			unauthenticated(c, lang)
 			return
 		}

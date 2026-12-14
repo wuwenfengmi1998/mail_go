@@ -127,8 +127,9 @@ protocol_log_keep_days = 30                # retention days for SMTP/IMAP/POP3 p
                                            # background task; 0 disables cleanup
 
 [smtp]
-addr = ":25"                               # SMTP plaintext port
-tls_addr = ":465"                          # SMTPS port (requires TLS certs)
+addr = ":25"                               # SMTP inbound port (server-to-server; no AUTH)
+tls_addr = ":465"                          # SMTPS submission port (implicit TLS)
+submission_addr = ":587"                   # SMTP submission port (STARTTLS + AUTH)
 domain = "example.com"                     # mail domain
 tls_cert = ""                              # TLS certificate path (empty = TLS disabled)
 tls_key = ""                               # TLS private key path
@@ -142,12 +143,14 @@ addr = ":143"                              # IMAP plaintext port
 tls_addr = ":993"                          # IMAPS port
 tls_cert = ""
 tls_key = ""
+allow_insecure_auth = false                # explicit legacy opt-in for plaintext LOGIN
 
 [pop3]
 addr = ":110"                              # POP3 plaintext port
 tls_addr = ":995"                          # POP3S port
 tls_cert = ""
 tls_key = ""
+allow_insecure_auth = false                # explicit legacy opt-in for plaintext PASS
 
 [auth]
 oauth2_enabled = false                     # enable OAuth2 login
@@ -248,6 +251,8 @@ MAILGO_SECRET_KEY="$(openssl rand -hex 32)" mail_go
 
 Requirement: at least 16 bytes; when empty, the value from the config file is used (auto-generated on first start). After changing the key, all logged-in sessions are invalidated immediately and users must log in again.
 
+Web login sessions are stored server-side in the `web_sessions` table with a fixed 7-day absolute lifetime from first login; sliding renewal only updates the last-renewal timestamp. Logging out revokes only the current browser session, while changing the password revokes all old sessions and issues a fresh one to the current browser. Copying a session cookie therefore does not survive logout or a password change. Upgrading to a version with server-side sessions forces all existing web users to log in again.
+
 Nginx reverse proxy configuration:
 
 ```nginx
@@ -301,6 +306,8 @@ tls_key = "/etc/mail_go/certs/server.key"
 ```
 
 Once TLS is configured, the corresponding encrypted ports (465/993/995) start automatically. Checking the TLS box when adding a domain in the admin console switches the ports automatically.
+
+> **Password authentication requires TLS.** Port 25 only accepts server-to-server delivery and never offers AUTH; client submission uses 587/465. If certificate initialization fails, SMTP inbound delivery still works, but SMTP AUTH and IMAP/POP3 password logins are rejected. Legacy intranet clients can explicitly opt in to plaintext authentication with `allow_insecure_auth = true` under `[imap]` or `[pop3]` (including loopback); SMTP has no plaintext-auth option.
 
 > You can get free certificates from Let's Encrypt:
 > ```bash

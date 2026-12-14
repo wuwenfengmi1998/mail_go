@@ -14,6 +14,7 @@ import (
 	"mail_go/internal/db"
 	"mail_go/internal/i18n"
 	"mail_go/internal/store"
+	"mail_go/internal/websession"
 
 	"github.com/gin-contrib/sessions"
 	"github.com/gin-gonic/gin"
@@ -82,15 +83,38 @@ func failBanned(c *gin.Context, entry *db.BanEntry) {
 	})
 }
 
-// setLoginSession 写入登录会话（先清空旧状态，防止残留值）。
-func setLoginSession(c *gin.Context, user *db.User) error {
+// writeSessionCookie 把服务端会话 ID 与用户信息写入 cookie（先清空旧
+// 状态，防止残留值）。数据库中的会话记录才是权威状态。
+func (h *AuthHandler) writeSessionCookie(c *gin.Context, user *db.User, sess *db.WebSession) error {
 	session := sessions.Default(c)
 	session.Clear()
+	session.Set(websession.CookieKey, sess.ID)
 	session.Set("userID", user.ID)
 	session.Set("userEmail", user.Username+"@"+user.Domain.Name)
 	session.Set("isAdmin", user.IsAdmin)
-	session.Set("loginAt", time.Now().Unix())
+	session.Set("loginAt", sess.LoginAt.Unix())
+	session.Set("renewedAt", sess.RenewedAt.Unix())
 	return session.Save()
+}
+
+// setLoginSession 创建服务端会话并写入 cookie；同一浏览器的旧会话记录
+// 会被删除，其他设备/浏览器不受影响。
+func (h *AuthHandler) setLoginSession(c *gin.Context, user *db.User) error {
+	session := sessions.Default(c)
+	oldID, _ := session.Get(websession.CookieKey).(string)
+
+	sess, err := h.stores.WebSessions.Create(user.ID)
+	if err != nil {
+		return err
+	}
+	if err := h.writeSessionCookie(c, user, sess); err != nil {
+		_ = h.stores.WebSessions.Delete(sess.ID)
+		return err
+	}
+	if oldID != "" && oldID != sess.ID {
+		_ = h.stores.WebSessions.Delete(oldID)
+	}
+	return nil
 }
 
 // SiteConfig 返回公开的前端配置（应用名、时区、外部登录开关）。
@@ -144,7 +168,7 @@ func (h *AuthHandler) Login(c *gin.Context) {
 	}
 
 	h.stores.Bans.ResetFail(ip)
-	if err := setLoginSession(c, user); err != nil {
+	if err := h.setLoginSession(c, user); err != nil {
 		failKey(c, http.StatusInternalServerError, "session_failed", "会话保存失败，请重试")
 		return
 	}
@@ -195,7 +219,7 @@ func (h *AuthHandler) LDAPLogin(c *gin.Context) {
 	}
 
 	h.stores.Bans.ResetFail(ip)
-	if err := setLoginSession(c, user); err != nil {
+	if err := h.setLoginSession(c, user); err != nil {
 		failKey(c, http.StatusInternalServerError, "session_failed", "会话保存失败，请重试")
 		return
 	}
@@ -250,11 +274,22 @@ func (h *AuthHandler) UpdatePassword(c *gin.Context) {
 		failKey(c, http.StatusInternalServerError, "password_hash_failed", "密码加密失败")
 		return
 	}
-	if err := h.stores.Users.UpdatePassword(currentUser.ID, string(hashedPassword)); err != nil {
+	// 密码更新与撤销全部旧会话在同一事务内完成：此前被复制的 cookie
+	// 立即失效，同时给当前浏览器换发一条新会话。
+	sess, err := h.stores.UpdatePasswordAndRotateSessions(currentUser.ID, string(hashedPassword))
+	if err != nil {
 		failKey(c, http.StatusInternalServerError, "password_update_failed", "密码更新失败")
 		return
 	}
 	currentUser.MustChangePassword = false
+	if err := h.writeSessionCookie(c, currentUser, sess); err != nil {
+		// 密码已更新、旧会话已撤销；只是当前浏览器 cookie 写入失败。
+		// 清空本地会话让用户重新登录，避免继续使用旧 cookie。
+		log.Printf("web: 改密后写入新会话 cookie 失败 user=%d: %v", currentUser.ID, err)
+		session := sessions.Default(c)
+		session.Clear()
+		_ = session.Save()
+	}
 	noContent(c)
 }
 
@@ -365,16 +400,23 @@ func (h *AuthHandler) OAuth2Callback(c *gin.Context) {
 		return
 	}
 
-	if err := setLoginSession(c, user); err != nil {
+	if err := h.setLoginSession(c, user); err != nil {
 		redirectLoginError(c, "session_failed")
 		return
 	}
 	c.Redirect(http.StatusFound, "/")
 }
 
-// Logout clears the session.
+// Logout revokes the current server-side session and clears the cookie.
+// 被复制出去的旧 cookie 因服务端记录已删除而立即失效，其他设备的会话
+// 不受影响。
 func (h *AuthHandler) Logout(c *gin.Context) {
 	session := sessions.Default(c)
+	if id, ok := session.Get(websession.CookieKey).(string); ok && id != "" {
+		if err := h.stores.WebSessions.Delete(id); err != nil {
+			log.Printf("web: 退出时删除会话失败: %v", err)
+		}
+	}
 	session.Clear()
 	_ = session.Save()
 	noContent(c)

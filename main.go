@@ -101,7 +101,7 @@ func newTLSCertLoader(explicitCert, explicitKey, initCert, initKey string, store
 	}
 	loader, err := tlsutil.NewLoader(initCert, initKey, tlsSource(explicitCert, explicitKey, stores), log.Printf)
 	if err != nil {
-		log.Printf("%s TLS 证书初始化失败: %v（该协议将不启用 TLS）", proto, err)
+		log.Printf("%s TLS 证书初始化失败: %v（该协议将不启用 TLS；依赖密码认证的客户端将无法登录，SMTP 入站投递不受影响）", proto, err)
 		return nil
 	}
 	return loader

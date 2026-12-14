@@ -24,6 +24,14 @@ import (
 // startIntegrationServer 启动一个真实的 IMAP 监听（随机端口）供客户端测试。
 func startIntegrationServer(t *testing.T) (*store.Stores, string) {
 	t.Helper()
+	// 集成测试使用明文连接；显式开启 allow_insecure_auth。
+	return startIntegrationServerWithConfig(t, config.IMAPConfig{AllowInsecureAuth: true})
+}
+
+// startIntegrationServerWithConfig 允许测试自定义 IMAP 配置（如关闭
+// 明文认证）。
+func startIntegrationServerWithConfig(t *testing.T, cfg config.IMAPConfig) (*store.Stores, string) {
+	t.Helper()
 	gdb, err := gorm.Open(sqlite.Open(filepath.Join(t.TempDir(), "test.db")), &gorm.Config{})
 	if err != nil {
 		t.Fatalf("open sqlite: %v", err)
@@ -43,7 +51,7 @@ func startIntegrationServer(t *testing.T) (*store.Stores, string) {
 		t.Fatalf("create user: %v", err)
 	}
 
-	srv := NewIMAPServer(config.IMAPConfig{}, stores, nil, config.BanConfig{}, connhub.New(), nil)
+	srv := NewIMAPServer(cfg, stores, nil, config.BanConfig{}, connhub.New(), nil)
 	ln, err := net.Listen("tcp", "127.0.0.1:0")
 	if err != nil {
 		t.Fatalf("listen: %v", err)
@@ -54,6 +62,23 @@ func startIntegrationServer(t *testing.T) (*store.Stores, string) {
 	go imapSrv.Serve(ln)
 
 	return stores, ln.Addr().String()
+}
+
+// TestPlaintextLoginRejectedWithoutTLS 验证 TLS 不可用且未显式开启
+// allow_insecure_auth 时，IMAP 明文 LOGIN 被拒绝（不能因 tlsLoader 为
+// nil 而放行）。
+func TestPlaintextLoginRejectedWithoutTLS(t *testing.T) {
+	_, addr := startIntegrationServerWithConfig(t, config.IMAPConfig{})
+
+	c, err := imapclient.DialInsecure(addr, nil)
+	if err != nil {
+		t.Fatalf("dial: %v", err)
+	}
+	defer c.Close()
+
+	if err := c.Login("alice@example.com", "secret123").Wait(); err == nil {
+		t.Fatal("plaintext login must be rejected when TLS is unavailable")
+	}
 }
 
 // seedMailbox 创建 n 封按时间递增的邮件（id 与 date 顺序一致时 id ASC == date ASC）。

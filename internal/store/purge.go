@@ -14,6 +14,11 @@ import (
 func (s *Stores) PurgeMessages(att *storage.AttachmentStorage, userID uint, msgs []db.Message) error {
 	ids := make([]uint, 0, len(msgs))
 	for i := range msgs {
+		// 邮件记录本身占用的配额（RawData + 正文）。历史邮件 SizeBytes=0，
+		// 当初未按正文计费，此处自然不退，避免 used_bytes 变负。
+		if msgs[i].SizeBytes > 0 {
+			_ = s.Users.UpdateUsedBytes(userID, -msgs[i].SizeBytes)
+		}
 		attachments, err := s.Attachments.ListByMessage(msgs[i].ID)
 		if err != nil {
 			log.Printf("store: 查询附件失败 msg=%d: %v", msgs[i].ID, err)

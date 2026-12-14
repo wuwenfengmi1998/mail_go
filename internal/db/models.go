@@ -66,6 +66,10 @@ type Message struct {
 	TextBody  string `gorm:"type:mediumtext" json:"text_body"`
 	HtmlBody  string `gorm:"type:mediumtext" json:"html_body"`
 	RawData   string `gorm:"type:mediumtext" json:"raw_data"`
+	// SizeBytes 是本邮件记录占用的配额字节数（RawData + TextBody +
+	// HtmlBody）；附件按 Attachment.FileSize 单独计量。历史邮件为 0
+	// 表示未按正文计费，删除时不退正文配额。
+	SizeBytes int64 `gorm:"default:0" json:"size_bytes"`
 	// 入站发件人认证结果（SPF/DKIM/DMARC），认证提交与历史邮件为空。
 	AuthSPF    string `gorm:"size:16" json:"auth_spf"`
 	AuthDKIM   string `gorm:"size:16" json:"auth_dkim"`
@@ -168,6 +172,21 @@ type ProtocolLog struct {
 func (ProtocolLog) TableName() string {
 	return "protocol_logs"
 }
+
+// WebSession 是 Web 登录会话的服务端记录。cookie 只保存随机的 ID，
+// 退出/改密/禁用时删除对应记录即可让被复制的 cookie 立即失效。
+// LoginAt 是首次登录时间，RenewedAt 是最近滑动续期时间（不改变
+// ExpiresAt，从而保证滑动续期无法延长绝对有效期）。
+type WebSession struct {
+	ID        string    `gorm:"primaryKey;size:64" json:"id"`
+	UserID    uint      `gorm:"index;not null" json:"user_id"`
+	LoginAt   time.Time `gorm:"not null" json:"login_at"`
+	RenewedAt time.Time `gorm:"not null" json:"renewed_at"`
+	ExpiresAt time.Time `gorm:"index;not null" json:"expires_at"`
+}
+
+// TableName specifies the table name for WebSession.
+func (WebSession) TableName() string { return "web_sessions" }
 
 // Attachment represents a file attached to an email message.
 // 注意：不声明 Message 关联（避免 GORM 外键名 MessageID 与

@@ -637,6 +637,13 @@ func (h *AdminHandler) UpdateUser(c *gin.Context) {
 		failKey(c, http.StatusBadRequest, "update_user_failed", "更新用户失败: %v", err)
 		return
 	}
+	// 管理员重置密码或禁用账号时撤销该用户全部 Web 会话，避免旧
+	// cookie 在密码/状态变更后继续有效。
+	if req.Password != "" || !user.IsActive {
+		if err := h.stores.WebSessions.DeleteByUser(user.ID); err != nil {
+			log.Printf("web: 撤销用户 %d 的会话失败: %v", user.ID, err)
+		}
+	}
 	// 重新读取以带回 Domain 关联
 	updated, err := h.stores.Users.GetByID(id)
 	if err != nil {
@@ -660,6 +667,9 @@ func (h *AdminHandler) DeleteUser(c *gin.Context) {
 	if err := h.stores.Users.Delete(id); err != nil {
 		failKey(c, http.StatusInternalServerError, "delete_user_failed", "删除用户失败: %v", err)
 		return
+	}
+	if err := h.stores.WebSessions.DeleteByUser(id); err != nil {
+		log.Printf("web: 删除用户 %d 后清理会话失败: %v", id, err)
 	}
 	noContent(c)
 }

@@ -39,7 +39,9 @@ func newTestServer(t *testing.T) *POP3Server {
 	stores := store.NewStores(gdb)
 	return &POP3Server{
 		stores: stores,
-		cfg:    config.POP3Config{},
+		// 测试基于 net.Pipe 明文连接（非回环地址）；默认显式开启明文
+		// 认证以复用既有协议流程，安全策略由专项测试单独关闭验证。
+		cfg:    config.POP3Config{AllowInsecureAuth: true},
 		banCfg: config.BanConfig{MaxFailAttempts: 5, BanDurationMin: 30},
 	}
 }
@@ -389,8 +391,21 @@ func runPop3Commands(t *testing.T, s *POP3Server, cmds []string) map[string]stri
 	return replies
 }
 
-// TestPlainAuthRejectedWithoutTLSOnNonLoopback 验证明文认证限制（#25）：
-// 配置了 TLS 且来源非回环时，PASS 必须先 STLS，否则拒绝。
+// TestPlainAuthRejectedWhenTLSUnavailable 验证 TLS 证书加载器为空
+// （初始化失败/未配置）时，明文 PASS 同样被拒绝，不能因为 loader 为
+// nil 而跳过 TLS 检查。
+func TestPlainAuthRejectedWhenTLSUnavailable(t *testing.T) {
+	s := newTestServer(t)
+	s.cfg.AllowInsecureAuth = false
+	// s.tlsLoader 保持 nil，模拟证书初始化失败。
+	replies := runPop3Commands(t, s, []string{"USER alice@example.com", "PASS wrong", "QUIT"})
+	if !strings.Contains(replies["PASS wrong"], "TLS required") {
+		t.Fatalf("PASS reply = %q, want TLS required", replies["PASS wrong"])
+	}
+}
+
+// TestPlainAuthRejectedWithoutTLSOnNonLoopback 验证 TLS 可用时，未先
+// STLS 的明文 PASS 仍被拒绝。
 func TestPlainAuthRejectedWithoutTLSOnNonLoopback(t *testing.T) {
 	s := newTestServer(t)
 	certDir := t.TempDir()
@@ -402,6 +417,7 @@ func TestPlainAuthRejectedWithoutTLSOnNonLoopback(t *testing.T) {
 		t.Fatalf("loader: %v", err)
 	}
 	s.tlsLoader = loader
+	s.cfg.AllowInsecureAuth = false
 
 	replies := runPop3Commands(t, s, []string{"USER alice@example.com", "PASS wrong", "QUIT"})
 	if !strings.Contains(replies["PASS wrong"], "TLS required") {

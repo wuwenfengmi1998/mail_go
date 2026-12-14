@@ -20,8 +20,7 @@ func ClientIPFromAddr(addr net.Addr) string {
 }
 
 // IsLoopbackIP 判断 IP 是否为本机回环地址（127.0.0.0/8、::1）。
-// 明文认证仅允许来自回环的连接（与 Dovecot disable_plaintext_auth 的
-// 语义一致），非回环来源要求先完成 TLS；非 IP 字符串一律视为非回环。
+// 非 IP 字符串一律视为非回环。
 func IsLoopbackIP(ip string) bool {
 	parsed := net.ParseIP(ip)
 	return parsed != nil && parsed.IsLoopback()

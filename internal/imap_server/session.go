@@ -213,10 +213,10 @@ func (s *imapSession) Login(username, password string) error {
 	clientIP := store.ClientIPFromAddr(s.conn.NetConn().RemoteAddr())
 	now := time.Now()
 
-	// 明文认证限制（与 SMTP/POP3 策略一致）：配置了 TLS 且来源非本机
-	// 回环时，必须先 STARTTLS 再 LOGIN，防止密码被网络窃听；
-	// allow_insecure_auth 配置可显式放行旧客户端。
-	if _, tlsOn := s.conn.NetConn().(*tls.Conn); !tlsOn && !s.srv.cfg.AllowInsecureAuth && s.srv.tlsLoader != nil && !store.IsLoopbackIP(clientIP) {
+	// 明文认证限制：非 TLS 连接必须先 STARTTLS 再 LOGIN，防止密码
+	// 被网络窃听；TLS 不可用时同样拒绝。allow_insecure_auth 配置可
+	// 显式放行旧客户端（回环来源也不再默认例外）。
+	if _, tlsOn := s.conn.NetConn().(*tls.Conn); !tlsOn && !s.srv.cfg.AllowInsecureAuth {
 		s.recordLogin(clientIP, username, false, "明文认证被拒绝", "LOGIN 失败（需先 STARTTLS）", now)
 		return &imap.Error{Type: imap.StatusResponseTypeNo, Text: "TLS required: start TLS before authentication"}
 	}

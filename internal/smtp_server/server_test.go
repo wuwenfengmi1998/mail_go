@@ -164,6 +164,7 @@ func TestSessionLoggingRecordsAuthFailure(t *testing.T) {
 	srv := &SMTPServer{stores: stores, banCfg: config.BanConfig{MaxFailAttempts: 5, BanDurationMin: 30}}
 	sess := &smtpSession{
 		backend:   &smtpBackend{server: srv, mode: smtpModeSubmission},
+		mode:      smtpModeSubmission,
 		clientIP:  "203.0.113.7",
 		startedAt: time.Now(),
 		port:      587,
@@ -282,16 +283,145 @@ func newQuotaTestSession(t *testing.T, quotaBytes, usedBytes int64) (*smtpSessio
 	return sess, stores, attStorage, user
 }
 
+// testPlainMessage 构造一封无附件纯文本邮件。
+func testPlainMessage() []byte {
+	return []byte("From: sender@example.com\r\n" +
+		"To: alice@example.com\r\n" +
+		"Subject: no attachment\r\n" +
+		"\r\n" +
+		"hello body\r\n")
+}
+
+// TestInboundAuthDisabledOnInboundPort 验证入站端口不提供 AUTH，且
+// AllowInsecureAuth 恒为 false；提交端口保留 PLAIN。
+func TestInboundAuthDisabledOnInboundPort(t *testing.T) {
+	srv := &SMTPServer{}
+
+	inbound := srv.newServer("127.0.0.1:0", smtpModeInbound, nil)
+	if inbound.AllowInsecureAuth {
+		t.Fatal("AllowInsecureAuth must stay false without TLS")
+	}
+	inSess := &smtpSession{
+		backend: &smtpBackend{server: srv, mode: smtpModeInbound},
+		mode:    smtpModeInbound,
+	}
+	if mechs := inSess.AuthMechanisms(); len(mechs) != 0 {
+		t.Fatalf("inbound auth mechanisms = %v, want none", mechs)
+	}
+	if _, err := inSess.Auth(sasl.Plain); !errors.Is(err, smtp.ErrAuthUnknownMechanism) {
+		t.Fatalf("inbound AUTH error = %v, want ErrAuthUnknownMechanism", err)
+	}
+
+	submission := srv.newServer("127.0.0.1:0", smtpModeSubmission, nil)
+	if submission.AllowInsecureAuth {
+		t.Fatal("AllowInsecureAuth must stay false on submission without TLS")
+	}
+	subSess := &smtpSession{
+		backend: &smtpBackend{server: srv, mode: smtpModeSubmission},
+		mode:    smtpModeSubmission,
+	}
+	mechs := subSess.AuthMechanisms()
+	if len(mechs) != 1 || mechs[0] != sasl.Plain {
+		t.Fatalf("submission auth mechanisms = %v, want [PLAIN]", mechs)
+	}
+}
+
+// TestInboundQuotaRejectsAttachmentlessMessage 验证无附件邮件同样按正文
+// 占用预扣配额，配额不足时以 452 拒收。
+func TestInboundQuotaRejectsAttachmentlessMessage(t *testing.T) {
+	sess, stores, _, _ := newQuotaTestSession(t, 10, 0)
+
+	err := sess.Data(bytes.NewReader(testPlainMessage()))
+	var smtpErr *smtp.SMTPError
+	if !errors.As(err, &smtpErr) || smtpErr.Code != 452 {
+		t.Fatalf("expected 452 for attachmentless over-quota message, got %v", err)
+	}
+	if count, _ := stores.Mails.CountAll(); count != 0 {
+		t.Fatalf("expected 0 messages after rejection, got %d", count)
+	}
+}
+
+// TestInboundQuotaChargesBodyAndPurgeRefunds 验证无附件邮件按实际持久化
+// 的 RawData+正文计费，永久删除后全额退回。
+func TestInboundQuotaChargesBodyAndPurgeRefunds(t *testing.T) {
+	sess, stores, attStorage, user := newQuotaTestSession(t, 1<<20, 0)
+	sess.from = "sender@example.com"
+
+	if err := sess.Data(bytes.NewReader(testPlainMessage())); err != nil {
+		t.Fatalf("Data: %v", err)
+	}
+
+	msgs, err := stores.Mails.ListAllByUserAndFolder(user.ID, "INBOX")
+	if err != nil || len(msgs) != 1 {
+		t.Fatalf("inbox = %d (err=%v), want 1", len(msgs), err)
+	}
+	msg := msgs[0]
+	if msg.SizeBytes != int64(len(msg.RawData)+len(msg.TextBody)+len(msg.HtmlBody)) {
+		t.Fatalf("size_bytes = %d, inconsistent with persisted columns", msg.SizeBytes)
+	}
+	if msg.SizeBytes <= 0 {
+		t.Fatal("size_bytes should be positive for attachmentless message")
+	}
+	u, err := stores.Users.GetByID(user.ID)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if u.UsedBytes != msg.SizeBytes {
+		t.Fatalf("used_bytes = %d, want %d", u.UsedBytes, msg.SizeBytes)
+	}
+
+	if err := stores.PurgeMessages(attStorage, user.ID, msgs); err != nil {
+		t.Fatalf("PurgeMessages: %v", err)
+	}
+	u, err = stores.Users.GetByID(user.ID)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if u.UsedBytes != 0 {
+		t.Fatalf("used_bytes = %d, want 0 after purge", u.UsedBytes)
+	}
+}
+
+// TestInboundDuplicateRcptChargesEachCopy 验证重复 RCPT TO 实际投递多份
+// 时按份数预扣，不能按唯一地址少计。
+func TestInboundDuplicateRcptChargesEachCopy(t *testing.T) {
+	sess, stores, _, user := newQuotaTestSession(t, 1<<20, 0)
+	sess.from = "sender@example.com"
+	if err := sess.Rcpt("alice@example.com", nil); err != nil {
+		t.Fatalf("duplicate Rcpt: %v", err)
+	}
+
+	if err := sess.Data(bytes.NewReader(testPlainMessage())); err != nil {
+		t.Fatalf("Data: %v", err)
+	}
+	msgs, err := stores.Mails.ListAllByUserAndFolder(user.ID, "INBOX")
+	if err != nil || len(msgs) != 2 {
+		t.Fatalf("inbox = %d (err=%v), want 2", len(msgs), err)
+	}
+	var want int64
+	for i := range msgs {
+		want += msgs[i].SizeBytes
+	}
+	u, err := stores.Users.GetByID(user.ID)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if u.UsedBytes != want {
+		t.Fatalf("used_bytes = %d, want %d for two copies", u.UsedBytes, want)
+	}
+}
+
 // TestInboundQuotaRejectsOverQuotaRecipient 验证收件人配额不足时整封以
 // 452 临时失败拒收，不落库、不改配额（已预扣份额全部回退）。
 func TestInboundQuotaRejectsOverQuotaRecipient(t *testing.T) {
 	sess, stores, _, user := newQuotaTestSession(t, 5, 5)
 
-	parsed, err := parseSMTPMessage(testMultipartMessage())
+	data := testMultipartMessage()
+	parsed, err := parseSMTPMessage(data)
 	if err != nil {
 		t.Fatalf("parseSMTPMessage: %v", err)
 	}
-	_, _, qerr := sess.reserveLocalQuota(attachmentSize(parsed))
+	_, _, qerr := sess.reserveLocalQuota(messageStorageSize(parsed, data) + attachmentSize(parsed))
 	if qerr == nil {
 		t.Fatal("expected 452 for over-quota recipient")
 	}
@@ -316,25 +446,28 @@ func TestInboundQuotaRejectsOverQuotaRecipient(t *testing.T) {
 func TestInboundQuotaDeliversWithinQuota(t *testing.T) {
 	sess, stores, attStorage, user := newQuotaTestSession(t, 1<<20, 0)
 
-	parsed, err := parseSMTPMessage(testMultipartMessage())
+	data := testMultipartMessage()
+	parsed, err := parseSMTPMessage(data)
 	if err != nil {
 		t.Fatalf("parseSMTPMessage: %v", err)
 	}
 	attTotal := attachmentSize(parsed) // "hello world" = 11 字节
-	rcptUser, charged, qerr := sess.reserveLocalQuota(attTotal)
+	msgBytes := messageStorageSize(parsed, data)
+	total := msgBytes + attTotal
+	rcptUser, charged, qerr := sess.reserveLocalQuota(total)
 	if qerr != nil {
 		t.Fatalf("reserveLocalQuota: %v", qerr)
 	}
-	if rcptUser["alice@example.com"] != user.ID || charged[user.ID] != attTotal {
+	if rcptUser["alice@example.com"] != user.ID || charged[user.ID] != total {
 		t.Fatalf("unexpected reservation: rcptUser=%v charged=%v", rcptUser, charged)
 	}
 
-	msg, stored, err := sess.saveMessage(user.ID, "INBOX", parsed, testMultipartMessage(), false)
+	msg, stored, err := sess.saveMessage(user.ID, "INBOX", parsed, data, false)
 	if err != nil {
 		t.Fatalf("saveMessage: %v", err)
 	}
-	if stored != attTotal {
-		t.Fatalf("stored = %d, want %d", stored, attTotal)
+	if stored != total || msg.SizeBytes != msgBytes {
+		t.Fatalf("stored = %d, size_bytes = %d, want %d/%d", stored, msg.SizeBytes, total, msgBytes)
 	}
 	sess.reconcileQuota(charged, map[uint]int64{user.ID: stored})
 
@@ -349,8 +482,8 @@ func TestInboundQuotaDeliversWithinQuota(t *testing.T) {
 	if err != nil {
 		t.Fatalf("GetByID: %v", err)
 	}
-	if u.UsedBytes != attTotal {
-		t.Fatalf("used_bytes = %d, want %d", u.UsedBytes, attTotal)
+	if u.UsedBytes != total {
+		t.Fatalf("used_bytes = %d, want %d", u.UsedBytes, total)
 	}
 }
 
@@ -359,11 +492,12 @@ func TestInboundQuotaDeliversWithinQuota(t *testing.T) {
 func TestInboundQuotaReconcilesRefund(t *testing.T) {
 	sess, stores, _, user := newQuotaTestSession(t, 1<<20, 0)
 
-	parsed, err := parseSMTPMessage(testMultipartMessage())
+	data := testMultipartMessage()
+	parsed, err := parseSMTPMessage(data)
 	if err != nil {
 		t.Fatalf("parseSMTPMessage: %v", err)
 	}
-	_, charged, qerr := sess.reserveLocalQuota(attachmentSize(parsed))
+	_, charged, qerr := sess.reserveLocalQuota(messageStorageSize(parsed, data) + attachmentSize(parsed))
 	if qerr != nil {
 		t.Fatalf("reserveLocalQuota: %v", qerr)
 	}

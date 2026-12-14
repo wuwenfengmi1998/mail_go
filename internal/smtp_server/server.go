@@ -96,7 +96,9 @@ func (s *SMTPServer) newServer(addr string, mode smtpMode, tlsConfig *tls.Config
 	srv.Addr = addr
 	srv.Domain = s.cfg.Domain
 	srv.MaxMessageBytes = s.cfg.MaxMessage
-	srv.AllowInsecureAuth = tlsConfig == nil
+	// 密码认证只允许在 TLS 加密连接上进行。入站端口（25）即使配置了
+	// STARTTLS 也不接受客户端认证；认证发信统一走提交端口 587/465。
+	srv.AllowInsecureAuth = false
 	srv.ReadTimeout = 60 * time.Second
 	srv.WriteTimeout = 60 * time.Second
 	srv.TLSConfig = tlsConfig
@@ -220,7 +222,11 @@ type smtpSession struct {
 }
 
 // AuthMechanisms returns supported SMTP AUTH mechanisms.
+// 入站端口只负责服务器间投递，不向客户端提供认证能力。
 func (s *smtpSession) AuthMechanisms() []string {
+	if s.mode == smtpModeInbound {
+		return nil
+	}
 	return []string{sasl.Plain}
 }
 
@@ -237,7 +243,12 @@ func (s *smtpSession) recordDetail(part string) {
 }
 
 // Auth authenticates the user with SASL PLAIN credentials.
+// 入站端口不开放 AUTH，客户端认证只能走提交端口。
 func (s *smtpSession) Auth(mech string) (sasl.Server, error) {
+	if s.mode == smtpModeInbound {
+		s.recordFail("入站端口不支持认证")
+		return nil, smtp.ErrAuthUnknownMechanism
+	}
 	if mech != sasl.Plain {
 		s.recordFail("不支持的认证机制")
 		return nil, smtp.ErrAuthUnknownMechanism
@@ -412,12 +423,14 @@ func (s *smtpSession) Data(r io.Reader) error {
 		}
 	}
 
-	// 附件配额：入站路径此前只记账不检查，外部匿名发件人可无限落盘直至
-	// 磁盘写满。口径与 Web 上传一致（只计附件）。任一本地收件人配额不足
-	// 则整封以 452 临时失败拒收（发件方按退避重试），避免部分投递；
-	// 附件总量在 DATA 阶段才可知，无法在 RCPT 阶段按收件人拒绝。
+	// 存储配额：按实际持久化内容计量（原始邮件 + 正文 + 附件），不只看
+	// 附件。无附件邮件同样会写入 RawData/TextBody/HtmlBody，若不计费外部
+	// 匿名发件人可无限投递耗尽共享磁盘。任一本地收件人配额不足则整封以
+	// 452 临时失败拒收（发件方按退避重试），避免部分投递；总量在 DATA
+	// 阶段才可知，无法在 RCPT 阶段按收件人拒绝。
 	attTotal := attachmentSize(parsed)
-	rcptUser, charged, qerr := s.reserveLocalQuota(attTotal)
+	msgBytes := messageStorageSize(parsed, data)
+	rcptUser, charged, qerr := s.reserveLocalQuota(msgBytes + attTotal)
 	if qerr != nil {
 		return qerr
 	}
@@ -429,7 +442,7 @@ func (s *smtpSession) Data(r io.Reader) error {
 	forwardedUsers := make(map[uint]bool, len(s.localRcpts))
 	autoRepliedUsers := make(map[uint]bool, len(s.localRcpts))
 	for _, rcpt := range s.localRcpts {
-		if _, reserved := rcptUser[rcpt]; attTotal > 0 && !reserved {
+		if _, reserved := rcptUser[rcpt]; !reserved {
 			// 预扣阶段未覆盖的收件人（当时不存在）：跳过，避免绕过配额
 			log.Printf("SMTP: recipient %s missing at quota reservation, skipping", rcpt)
 			continue
@@ -500,20 +513,17 @@ func (s *smtpSession) Data(r io.Reader) error {
 
 	if s.authenticated && s.userID != 0 && s.mode != smtpModeInbound {
 		// Sent 副本尽力而为：本地/外发投递已完成，不因配额回滚整封；
-		// 附件量先原子预扣，保存后按实际落库量对账退还。
-		if attTotal > 0 {
-			if ok, err := s.backend.server.stores.Users.TryReserveQuota(s.userID, attTotal); err != nil {
-				log.Printf("SMTP: quota check for sent copy of %s failed: %v", s.email, err)
-			} else if !ok {
-				log.Printf("SMTP: sender %s over quota, skipping sent copy", s.email)
-			} else if _, stored, err := s.saveMessage(s.userID, "Sent", parsed, data, true); err != nil {
-				_ = s.backend.server.stores.Users.UpdateUsedBytes(s.userID, -attTotal)
-				log.Printf("SMTP: failed to save sent copy for %s: %v", s.email, err)
-			} else if refund := attTotal - stored; refund > 0 {
-				_ = s.backend.server.stores.Users.UpdateUsedBytes(s.userID, -refund)
-			}
-		} else if _, _, err := s.saveMessage(s.userID, "Sent", parsed, data, true); err != nil {
+		// 邮件正文与附件量先原子预扣，保存后按实际落库量对账退还。
+		sentTotal := msgBytes + attTotal
+		if ok, err := s.backend.server.stores.Users.TryReserveQuota(s.userID, sentTotal); err != nil {
+			log.Printf("SMTP: quota check for sent copy of %s failed: %v", s.email, err)
+		} else if !ok {
+			log.Printf("SMTP: sender %s over quota, skipping sent copy", s.email)
+		} else if _, stored, err := s.saveMessage(s.userID, "Sent", parsed, data, true); err != nil {
+			_ = s.backend.server.stores.Users.UpdateUsedBytes(s.userID, -sentTotal)
 			log.Printf("SMTP: failed to save sent copy for %s: %v", s.email, err)
+		} else if refund := sentTotal - stored; refund > 0 {
+			_ = s.backend.server.stores.Users.UpdateUsedBytes(s.userID, -refund)
 		}
 	}
 
@@ -618,13 +628,20 @@ func parseSMTPMessage(data []byte) (*parsedSMTPMessage, error) {
 	return msg, nil
 }
 
-// attachmentSize 汇总邮件附件总字节数（配额记账口径与 Web 上传一致）。
+// attachmentSize 汇总邮件附件总字节数（落盘 + 附件记录口径）。
 func attachmentSize(parsed *parsedSMTPMessage) int64 {
 	total := int64(0)
 	for _, att := range parsed.attachments {
 		total += int64(len(att.data))
 	}
 	return total
+}
+
+// messageStorageSize 返回一封邮件写入数据库正文列的字节数：
+// RawData + TextBody + HtmlBody。三列都会实际持久化，必须计入配额，
+// 否则无附件邮件可以绕过配额耗尽共享磁盘。
+func messageStorageSize(parsed *parsedSMTPMessage, raw []byte) int64 {
+	return int64(len(raw)) + int64(len(parsed.textBody)) + int64(len(parsed.htmlBody))
 }
 
 // forwardingMessage 把 SMTP 解析结果转换为转发模块使用的消息结构。
@@ -655,27 +672,27 @@ func forwardingMessage(parsed *parsedSMTPMessage, data []byte) forwarding.Messag
 	}
 }
 
-// reserveLocalQuota 为本地收件人预扣附件配额（TryReserveQuota 原子预扣，
-// 防止并发投递绕过配额）。任一收件人配额不足则回退全部已预扣量，并返回
-// 452 临时失败（普通 error 会被 go-smtp 映射为 554 永久失败，语义错误）。
-// 同一收件人重复 RCPT TO 时投递多份，预扣量按用户聚合。
+// reserveLocalQuota 为本地收件人预扣存储配额（TryReserveQuota 原子预扣，
+// 防止并发投递绕过配额）。amount 是单份邮件实际持久化字节数（正文 +
+// 附件）。任一收件人配额不足则回退全部已预扣量，并返回 452 临时失败
+// （普通 error 会被 go-smtp 映射为 554 永久失败，语义错误）。
+// 同一收件人重复 RCPT TO 时投递多份，预扣量按用户聚合且按份数计费。
 // 返回 rcpt→userID 映射与各用户预扣量，供投递与对账使用。
-func (s *smtpSession) reserveLocalQuota(attTotal int64) (map[string]uint, map[uint]int64, *smtp.SMTPError) {
+func (s *smtpSession) reserveLocalQuota(amount int64) (map[string]uint, map[uint]int64, *smtp.SMTPError) {
 	rcptUser := make(map[string]uint, len(s.localRcpts))
-	if attTotal <= 0 {
-		return rcptUser, nil, nil
-	}
 	quotaNeed := make(map[uint]int64, len(s.localRcpts))
 	for _, rcpt := range s.localRcpts {
-		if _, ok := rcptUser[rcpt]; ok {
-			continue
-		}
 		user, err := s.localUserByEmail(rcpt)
 		if err != nil {
 			continue // 投递阶段同样会跳过
 		}
 		rcptUser[rcpt] = user.ID
-		quotaNeed[user.ID] += attTotal
+		if amount > 0 {
+			quotaNeed[user.ID] += amount
+		}
+	}
+	if amount <= 0 {
+		return rcptUser, nil, nil
 	}
 	charged := make(map[uint]int64, len(quotaNeed))
 	for uid, amount := range quotaNeed {
@@ -722,8 +739,8 @@ func (s *smtpSession) reconcileQuota(charged, storedByUser map[uint]int64) {
 }
 
 // saveMessage 存储一封邮件及其附件。配额由调用方预扣并对账：本函数返回
-// 实际落库的附件字节数（stored），调用方据此退还未落库的预扣量；
-// Mails.Create 失败时附件尚未处理，调用方应退还全部预扣量。
+// 实际落库的总字节数（邮件记录 SizeBytes + 附件），调用方据此退还未落库
+// 的预扣量；Mails.Create 失败时附件尚未处理，调用方应退还全部预扣量。
 func (s *smtpSession) saveMessage(userID uint, folder string, parsed *parsedSMTPMessage, data []byte, read bool) (*db.Message, int64, error) {
 	msg := &db.Message{
 		UserID:     userID,
@@ -736,6 +753,7 @@ func (s *smtpSession) saveMessage(userID uint, folder string, parsed *parsedSMTP
 		TextBody:   parsed.textBody,
 		HtmlBody:   parsed.htmlBody,
 		RawData:    string(data),
+		SizeBytes:  messageStorageSize(parsed, data),
 		AuthSPF:    parsed.authSPF,
 		AuthDKIM:   parsed.authDKIM,
 		AuthDMARC:  parsed.authDMARC,
@@ -751,8 +769,12 @@ func (s *smtpSession) saveMessage(userID uint, folder string, parsed *parsedSMTP
 	// Persist attachments to disk and link them to the message so that the
 	// Web mail UI can list/download them. Quota is reserved by the caller
 	// (TryReserveQuota) and reconciled against the returned stored size.
-	var stored int64
+	stored := msg.SizeBytes
 	for _, att := range parsed.attachments {
+		if s.backend.server.storage == nil {
+			log.Printf("SMTP: attachment storage unavailable, dropping %s", att.fileName)
+			continue
+		}
 		relPath, err := s.backend.server.storage.Save(att.fileName, att.data)
 		if err != nil {
 			log.Printf("SMTP: failed to save attachment %s: %v", att.fileName, err)
@@ -767,6 +789,7 @@ func (s *smtpSession) saveMessage(userID uint, folder string, parsed *parsedSMTP
 		}
 		if err := s.backend.server.stores.Attachments.Create(rec); err != nil {
 			log.Printf("SMTP: failed to create attachment record: %v", err)
+			_ = s.backend.server.storage.Delete(relPath)
 			continue
 		}
 		stored += int64(len(att.data))

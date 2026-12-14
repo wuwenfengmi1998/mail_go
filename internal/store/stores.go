@@ -8,6 +8,9 @@ import (
 
 // Stores aggregates all store interfaces for convenient access.
 type Stores struct {
+	// database 供需要跨表事务的组合操作使用（如改密同时撤销会话）。
+	database *gorm.DB
+
 	Users        UserStore
 	Mails        MailStore
 	Domains      DomainStore
@@ -20,11 +23,13 @@ type Stores struct {
 	Forwarding   ForwardingStore
 	AutoReplies  AutoReplyStore
 	AutoClassify AutoClassifyStore
+	WebSessions  WebSessionStore
 }
 
 // NewStores creates a new Stores instance with all GORM-backed implementations.
 func NewStores(database *gorm.DB) *Stores {
 	return &Stores{
+		database:     database,
 		Users:        newUserStore(database),
 		Mails:        newMailStore(database),
 		Domains:      newDomainStore(database),
@@ -37,6 +42,7 @@ func NewStores(database *gorm.DB) *Stores {
 		Forwarding:   newForwardingStore(database),
 		AutoReplies:  newAutoReplyStore(database),
 		AutoClassify: newAutoClassifyStore(database),
+		WebSessions:  newWebSessionStore(database),
 	}
 }
 
@@ -52,3 +58,4 @@ var _ = db.Mailbox{}
 var _ = db.ForwardingRule{}
 var _ = db.AutoReplyRule{}
 var _ = db.AutoClassifyRule{}
+var _ = db.WebSession{}
