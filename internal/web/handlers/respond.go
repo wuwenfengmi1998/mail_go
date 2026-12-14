@@ -194,6 +194,8 @@ type messageDTO struct {
 	TextBody      string          `json:"text_body"`
 	HTMLBody      string          `json:"html_body"`
 	Attachments   []attachmentDTO `json:"attachments"`
+	// ReplySource 是当前邮件的直接父邮件（回复来源），仅详情接口填充。
+	ReplySource *messageDTO `json:"reply_source,omitempty"`
 }
 
 func toMessageSummary(message *db.Message) messageDTO {

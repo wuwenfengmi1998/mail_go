@@ -2,9 +2,11 @@ package handlers
 
 import (
 	"bytes"
+	"encoding/json"
 	"mime/multipart"
 	"net/http"
 	"net/http/httptest"
+	"strconv"
 	"strings"
 	"testing"
 	"time"
@@ -168,6 +170,100 @@ func TestReplyToExtraction(t *testing.T) {
 	}
 	if got := extractReplyTo("From: a@b\r\nReply-To: not-an-email\r\n\r\nbody"); got != "" {
 		t.Fatalf("invalid Reply-To = %q, want empty", got)
+	}
+}
+
+func TestWebViewIncludesReplySourceWithoutMarkingRead(t *testing.T) {
+	h, stores := newMailTestHandler(t)
+	r := newMailTestRouter(h)
+	r.GET("/api/messages/:id", h.View)
+
+	parent := &db.Message{
+		UserID: 1, Folder: "INBOX",
+		MessageID: "<parent-view@x>",
+		FromAddr:  "Carol <carol@external.test>", ToAddr: "alice@example.com",
+		Subject: "原邮件", TextBody: "original body",
+		RawData: "Message-ID: <parent-view@x>\r\nSubject: 原邮件\r\n\r\noriginal body",
+		Date:    time.Now().Add(-time.Hour), IsRead: false,
+	}
+	if err := stores.Mails.Create(parent); err != nil {
+		t.Fatal(err)
+	}
+	reply := &db.Message{
+		UserID: 1, Folder: "Sent",
+		MessageID: "<reply-view@x>",
+		FromAddr:  "alice@example.com", ToAddr: "carol@external.test",
+		Subject: "Re: 原邮件", TextBody: "reply body",
+		RawData: "Message-ID: <reply-view@x>\r\nIn-Reply-To: <parent-view@x>\r\nReferences: <parent-view@x>\r\nSubject: Re: 原邮件\r\n\r\nreply body",
+		Date:    time.Now(), IsRead: true,
+	}
+	if err := stores.Mails.Create(reply); err != nil {
+		t.Fatal(err)
+	}
+
+	w := httptest.NewRecorder()
+	r.ServeHTTP(w, httptest.NewRequest(http.MethodGet, "/api/messages/"+strconv.FormatUint(uint64(reply.ID), 10), nil))
+	if w.Code != http.StatusOK {
+		t.Fatalf("view reply status = %d, body=%s", w.Code, w.Body.String())
+	}
+	var body messageDTO
+	if err := json.Unmarshal(w.Body.Bytes(), &body); err != nil {
+		t.Fatal(err)
+	}
+	if body.ReplySource == nil || body.ReplySource.ID != parent.ID {
+		t.Fatalf("reply_source = %+v, want parent %d", body.ReplySource, parent.ID)
+	}
+	if body.ReplySource.TextBody != "original body" || body.ReplySource.Folder != "INBOX" {
+		t.Fatalf("reply_source body = %+v", body.ReplySource)
+	}
+	// 查看回复只标记当前邮件已读，原邮件保持未读
+	storedParent, err := stores.Mails.GetByID(parent.ID)
+	if err != nil || storedParent.IsRead {
+		t.Fatalf("parent read=%v err=%v, want unread", storedParent, err)
+	}
+
+	// 引用其他用户的 Message-ID 时不能泄露其邮件
+	other := &db.Message{
+		UserID: 2, Folder: "INBOX", MessageID: "<other-parent@x>",
+		FromAddr: "other@example.com", ToAddr: "other@example.com",
+		Subject: "other", RawData: "Message-ID: <other-parent@x>\r\n\r\nbody",
+		Date: time.Now(),
+	}
+	if err := stores.Mails.Create(other); err != nil {
+		t.Fatal(err)
+	}
+	foreignReply := &db.Message{
+		UserID: 1, Folder: "INBOX", MessageID: "<foreign-reply@x>",
+		FromAddr: "x@example.com", ToAddr: "alice@example.com",
+		Subject: "Re: other",
+		RawData: "Message-ID: <foreign-reply@x>\r\nIn-Reply-To: <other-parent@x>\r\n\r\nbody",
+		Date:    time.Now(),
+	}
+	if err := stores.Mails.Create(foreignReply); err != nil {
+		t.Fatal(err)
+	}
+	w = httptest.NewRecorder()
+	r.ServeHTTP(w, httptest.NewRequest(http.MethodGet, "/api/messages/"+strconv.FormatUint(uint64(foreignReply.ID), 10), nil))
+	if w.Code != http.StatusOK {
+		t.Fatalf("view foreign reply status = %d", w.Code)
+	}
+	body = messageDTO{}
+	if err := json.Unmarshal(w.Body.Bytes(), &body); err != nil {
+		t.Fatal(err)
+	}
+	if body.ReplySource != nil {
+		t.Fatalf("foreign reply_source must be nil, got %+v", body.ReplySource)
+	}
+
+	// 原邮件自身没有引用，不返回 reply_source
+	w = httptest.NewRecorder()
+	r.ServeHTTP(w, httptest.NewRequest(http.MethodGet, "/api/messages/"+strconv.FormatUint(uint64(parent.ID), 10), nil))
+	body = messageDTO{}
+	if err := json.Unmarshal(w.Body.Bytes(), &body); err != nil {
+		t.Fatal(err)
+	}
+	if body.ReplySource != nil {
+		t.Fatalf("parent reply_source should be nil, got %+v", body.ReplySource)
 	}
 }
 

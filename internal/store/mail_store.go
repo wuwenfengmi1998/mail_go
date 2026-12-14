@@ -2,9 +2,11 @@ package store
 
 import (
 	"errors"
+	"strings"
 	"time"
 
 	"mail_go/internal/db"
+	"mail_go/internal/mailutil"
 
 	"gorm.io/gorm"
 )
@@ -21,6 +23,9 @@ var (
 type MailStore interface {
 	Create(msg *db.Message) error
 	GetByID(id uint) (*db.Message, error)
+	// FindByMessageID 在当前用户邮箱内按 Message-ID 查找原邮件（回复来源），
+	// 优先非 Trash/Junk 副本。
+	FindByMessageID(userID uint, messageID string) (*db.Message, error)
 	ListByUserAndFolder(userID uint, folder string, page, size int) ([]db.Message, int64, error)
 	ListAllByUserAndFolder(userID uint, folder string) ([]db.Message, error)
 	// SearchSentRecipients 按地址关键字查询当前用户 Sent 文件夹中的邮件，
@@ -91,6 +96,41 @@ func (s *mailStoreGorm) Create(msg *db.Message) error {
 func (s *mailStoreGorm) GetByID(id uint) (*db.Message, error) {
 	var msg db.Message
 	if err := s.db.First(&msg, id).Error; err != nil {
+		return nil, err
+	}
+	return &msg, nil
+}
+
+// FindByMessageID 在当前用户邮箱内查找指定 Message-ID 的邮件。
+// 兼容历史数据中带/不带尖括号的存储形式，并优先选择非 Trash/Junk 副本。
+func (s *mailStoreGorm) FindByMessageID(userID uint, messageID string) (*db.Message, error) {
+	raw := strings.TrimSpace(messageID)
+	normalized := mailutil.NormalizeMessageID(raw)
+	candidates := make([]string, 0, 3)
+	add := func(value string) {
+		value = strings.TrimSpace(value)
+		if value == "" {
+			return
+		}
+		for _, existing := range candidates {
+			if existing == value {
+				return
+			}
+		}
+		candidates = append(candidates, value)
+	}
+	add(normalized)
+	add(strings.Trim(normalized, "<>"))
+	add(raw)
+	if len(candidates) == 0 {
+		return nil, ErrRecordNotFound
+	}
+	var msg db.Message
+	err := s.db.
+		Where("user_id = ? AND message_id IN ?", userID, candidates).
+		Order("CASE WHEN folder IN ('Trash','Junk') THEN 1 ELSE 0 END, date ASC, id ASC").
+		First(&msg).Error
+	if err != nil {
 		return nil, err
 	}
 	return &msg, nil

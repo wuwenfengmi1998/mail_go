@@ -603,7 +603,14 @@ func (h *MailHandler) View(c *gin.Context) {
 		}
 	}
 
-	ok(c, toMessageDetail(message, attachments, ""))
+	detail := toMessageDetail(message, attachments, "")
+	if parentID := replyParentMessageID(message.RawData); parentID != "" {
+		if parent, err := h.stores.Mails.FindByMessageID(userID, parentID); err == nil && parent != nil && parent.ID != message.ID {
+			source := toMessageDetail(parent, nil, "")
+			detail.ReplySource = &source
+		}
+	}
+	ok(c, detail)
 }
 
 // DoSend 处理网页写信：本地投递 + 外发入队 + Sent 副本 + 附件落库。

@@ -129,6 +129,23 @@ func replyHeadersFor(original *db.Message) replyHeaders {
 	}
 }
 
+// replyParentMessageID 从邮件 RawData 中解析直接父邮件的 Message-ID：
+// 优先 In-Reply-To，缺失时取 References 最后一条。
+func replyParentMessageID(raw string) string {
+	parsed := parseRawMessage(raw)
+	if parsed == nil {
+		return ""
+	}
+	if id := normalizeMessageID(parsed.Header.Get("In-Reply-To")); id != "" {
+		return id
+	}
+	refs := extractMessageIDs(parsed.Header.Get("References"))
+	if len(refs) == 0 {
+		return ""
+	}
+	return refs[len(refs)-1]
+}
+
 // extractReplyTo 解析原邮件 Reply-To 地址；缺失或无效时返回空串。
 func extractReplyTo(raw string) string {
 	parsed := parseRawMessage(raw)

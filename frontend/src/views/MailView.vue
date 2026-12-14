@@ -97,6 +97,23 @@ const frameHtml = computed(() =>
   displayBody.value?.mode === 'html' ? emailSrcdoc(displayBody.value.html) : '',
 )
 
+const replySourceCard = computed(() => {
+  const source = message.value?.reply_source
+  if (!source) {
+    return null
+  }
+  return {
+    meta: {
+      from: source.from_addr || source.from_email,
+      to: source.to_addr,
+      date: formatDateTime(source.date, locale.value, site.site.timezone, false),
+      subject: source.subject,
+    },
+    text: source.text_body,
+    html: source.html_body,
+  }
+})
+
 interface DialogState {
   open: boolean
   type: 'delete' | 'purge'
@@ -298,6 +315,13 @@ function resizeFrame() {
               :meta="displayBody.meta"
               :html="displayBody.historyHtml"
               :text="displayBody.historyText"
+            />
+            <MailHistoryCard
+              v-else-if="replySourceCard"
+              class="mt-4"
+              :meta="replySourceCard.meta"
+              :html="replySourceCard.html"
+              :text="replySourceCard.text"
             />
           </template>
         </div>
