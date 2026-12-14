@@ -64,6 +64,7 @@ export default {
     empty: '暂无邮件',
     noMessages: '暂无邮件',
     count: '共 {count} 封',
+    threadCount: '共 {count} 个会话',
     title: '文件夹',
     create: '新建文件夹',
     createTitle: '新建文件夹',
@@ -149,6 +150,10 @@ export default {
       noSubject: '(无主题)',
       htmlMail: '[HTML 邮件]',
       to: '收件人：{addr}',
+      threadMessages: '{count} 封',
+      unreadCount: '{count} 未读',
+      expandThread: '展开回复链',
+      collapseThread: '收起回复链',
     },
     search: {
       title: '搜索邮件',

@@ -127,6 +127,15 @@ export interface SearchMessagePage extends Paginated<MessageSummary> {
   terms?: string[]
 }
 
+export interface MessageThread {
+  thread_id: string
+  subject: string
+  message_count: number
+  unread_count: number
+  latest_message: MessageSummary
+  messages: MessageSummary[]
+}
+
 export interface AdminDashboard {
   domain_count: number
   user_count: number

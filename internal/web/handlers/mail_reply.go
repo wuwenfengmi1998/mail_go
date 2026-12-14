@@ -5,19 +5,16 @@ package handlers
 
 import (
 	"net/mail"
-	"regexp"
 	"strings"
 
 	"mail_go/internal/db"
+	"mail_go/internal/mailutil"
 )
 
 const (
 	maxReferenceIDs     = 20
-	maxMessageIDLength  = 500
 	maxReferencesLength = 2000
 )
-
-var messageIDRe = regexp.MustCompile(`<[^<>\s]{1,500}>`)
 
 type replyHeaders struct {
 	InReplyTo  string
@@ -28,44 +25,6 @@ func sanitizeHeaderLine(value string) string {
 	value = strings.ReplaceAll(value, "\r", "")
 	value = strings.ReplaceAll(value, "\n", "")
 	return strings.ReplaceAll(value, "\x00", "")
-}
-
-func normalizeMessageID(value string) string {
-	value = strings.TrimSpace(sanitizeHeaderLine(value))
-	if value == "" {
-		return ""
-	}
-	if matches := messageIDRe.FindAllString(value, -1); len(matches) > 0 {
-		id := matches[0]
-		if len(id) <= maxMessageIDLength {
-			return id
-		}
-		return ""
-	}
-	if strings.ContainsAny(value, " \t,;") || len(value) > maxMessageIDLength {
-		return ""
-	}
-	if !strings.HasPrefix(value, "<") {
-		value = "<" + value
-	}
-	if !strings.HasSuffix(value, ">") {
-		value += ">"
-	}
-	if len(value) > maxMessageIDLength {
-		return ""
-	}
-	return value
-}
-
-func extractMessageIDs(headerValue string) []string {
-	matches := messageIDRe.FindAllString(headerValue, -1)
-	out := make([]string, 0, len(matches))
-	for _, match := range matches {
-		if id := normalizeMessageID(match); id != "" {
-			out = append(out, id)
-		}
-	}
-	return out
 }
 
 func parseRawMessage(raw string) *mail.Message {
@@ -87,9 +46,9 @@ func replyHeadersFor(original *db.Message) replyHeaders {
 		return replyHeaders{}
 	}
 	raw := parseRawMessage(original.RawData)
-	msgID := normalizeMessageID(original.MessageID)
+	msgID := mailutil.NormalizeMessageID(original.MessageID)
 	if msgID == "" && raw != nil {
-		msgID = normalizeMessageID(raw.Header.Get("Message-ID"))
+		msgID = mailutil.NormalizeMessageID(raw.Header.Get("Message-ID"))
 	}
 	if msgID == "" {
 		return replyHeaders{}
@@ -97,16 +56,16 @@ func replyHeadersFor(original *db.Message) replyHeaders {
 
 	var refs []string
 	if raw != nil {
-		refs = extractMessageIDs(raw.Header.Get("References"))
+		refs = mailutil.ExtractMessageIDs(raw.Header.Get("References"))
 		if len(refs) == 0 {
-			refs = extractMessageIDs(raw.Header.Get("In-Reply-To"))
+			refs = mailutil.ExtractMessageIDs(raw.Header.Get("In-Reply-To"))
 		}
 	}
 
 	cleaned := make([]string, 0, len(refs)+1)
 	seen := make(map[string]bool, len(refs)+1)
 	add := func(id string) {
-		id = normalizeMessageID(id)
+		id = mailutil.NormalizeMessageID(id)
 		if id == "" || seen[id] {
 			return
 		}

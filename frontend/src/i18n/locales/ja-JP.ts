@@ -64,6 +64,7 @@ export default {
     empty: 'メールはありません',
     noMessages: 'メールはありません',
     count: '全 {count} 通',
+    threadCount: '全 {count} スレッド',
     title: 'フォルダ',
     create: '新しいフォルダ',
     createTitle: '新しいフォルダ',
@@ -149,6 +150,10 @@ export default {
       noSubject: '(件名なし)',
       htmlMail: '[HTML メール]',
       to: '宛先：{addr}',
+      threadMessages: '{count} 通',
+      unreadCount: '未読 {count}',
+      expandThread: 'スレッドを展開',
+      collapseThread: 'スレッドを折りたたむ',
     },
     search: {
       title: 'メール検索',

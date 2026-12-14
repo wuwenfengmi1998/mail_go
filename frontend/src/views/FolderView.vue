@@ -5,20 +5,20 @@ import { RouterLink, useRoute, useRouter } from 'vue-router'
 import {
   deleteMessage,
   emptyFolder,
-  getMessages,
+  getThreads,
   moveMessages,
   restoreMessage,
   searchMessages,
 } from '@/api/mail'
-import type { MessageSummary, Paginated } from '@/api/types'
+import type { MessageSummary, MessageThread, Paginated } from '@/api/types'
 import ConfirmDialog from '@/components/common/ConfirmDialog.vue'
 import EmptyState from '@/components/common/EmptyState.vue'
-import HighlightText from '@/components/common/HighlightText.vue'
 import PaginationBar from '@/components/common/PaginationBar.vue'
 import SearchInput from '@/components/common/SearchInput.vue'
 import UserAvatar from '@/components/common/UserAvatar.vue'
 import MailLayout from '@/components/layout/MailLayout.vue'
 import FolderPickerDialog from '@/components/mail/FolderPickerDialog.vue'
+import MailMessageRow from '@/components/mail/MailMessageRow.vue'
 import { useFoldersStore } from '@/stores/folders'
 import { useLiveStore } from '@/stores/live'
 import { useSiteStore } from '@/stores/site'
@@ -35,6 +35,8 @@ const folders = useFoldersStore()
 const live = useLiveStore()
 
 const messages = ref<MessageSummary[]>([])
+const threads = ref<MessageThread[]>([])
+const expandedThreads = ref(new Set<string>())
 const total = ref(0)
 const loading = ref(false)
 const error = ref('')
@@ -52,6 +54,7 @@ const queryText = computed(() => {
   return typeof value === 'string' ? value.trim() : ''
 })
 const terms = ref<string[]>([])
+const searchMode = computed(() => queryText.value !== '')
 const isTrash = computed(() => folderName.value.toLowerCase() === 'trash')
 const isJunk = computed(() => folderName.value.toLowerCase() === 'junk')
 const isRestorable = computed(() => isTrash.value || isJunk.value)
@@ -66,8 +69,48 @@ const moveTargets = computed(() => {
   return folders.folders.filter((folder) => folder.name.toLowerCase() !== current)
 })
 
+type FolderRow =
+  | { kind: 'thread'; thread: MessageThread }
+  | { kind: 'message'; message: MessageSummary; nested: boolean }
+
+const threadRows = computed<FolderRow[]>(() => {
+  if (searchMode.value) {
+    return messages.value.map((message) => ({ kind: 'message', message, nested: false }))
+  }
+  const rows: FolderRow[] = []
+  for (const thread of threads.value) {
+    if (thread.messages.length <= 1) {
+      const single = thread.latest_message ?? thread.messages[0]
+      if (single) {
+        rows.push({ kind: 'message', message: single, nested: false })
+      }
+      continue
+    }
+    rows.push({ kind: 'thread', thread })
+    if (expandedThreads.value.has(thread.thread_id)) {
+      // 展开时只追加较旧邮件，折叠行本身代表最新邮件。
+      for (let i = 1; i < thread.messages.length; i++) {
+        const message = thread.messages[i]
+        if (message) {
+          rows.push({ kind: 'message', message, nested: true })
+        }
+      }
+    }
+  }
+  return rows
+})
+
+const selectableIDs = computed(() => {
+  if (searchMode.value) {
+    return messages.value.map((message) => message.id)
+  }
+  return threads.value.flatMap((thread) => thread.messages.map((message) => message.id))
+})
+
 const allSelected = computed(
-  () => messages.value.length > 0 && messages.value.every((message) => selected.value.has(message.id)),
+  () =>
+    selectableIDs.value.length > 0 &&
+    selectableIDs.value.every((id) => selected.value.has(id)),
 )
 const selectedCount = computed(() => selected.value.size)
 
@@ -104,8 +147,9 @@ async function load(silent = false) {
   }
   try {
     const keyword = queryText.value
-    let response: Paginated<MessageSummary>
     let nextTerms: string[] = []
+    let nextTotal = 0
+    let availableIDs: number[] = []
     if (keyword) {
       const searchResponse = await searchMessages({
         q: keyword,
@@ -113,20 +157,41 @@ async function load(silent = false) {
         page: page.value,
         pageSize: PAGE_SIZE,
       })
-      response = searchResponse
+      if (request !== loadRequest) {
+        return
+      }
+      messages.value = searchResponse.items
+      threads.value = []
       nextTerms = searchResponse.terms ?? []
+      nextTotal = searchResponse.total
+      availableIDs = searchResponse.items.map((message) => message.id)
     } else {
-      response = await getMessages(folderName.value, page.value, PAGE_SIZE)
+      const threadResponse: Paginated<MessageThread> = await getThreads(
+        folderName.value,
+        page.value,
+        PAGE_SIZE,
+      )
+      if (request !== loadRequest) {
+        return
+      }
+      threads.value = threadResponse.items
+      messages.value = []
+      nextTotal = threadResponse.total
+      availableIDs = threadResponse.items.flatMap((thread) =>
+        thread.messages.map((message) => message.id),
+      )
+      const availableThreads = new Set(
+        threadResponse.items.map((thread) => thread.thread_id),
+      )
+      expandedThreads.value = new Set(
+        Array.from(expandedThreads.value).filter((id) => availableThreads.has(id)),
+      )
     }
-    if (request !== loadRequest) {
-      return
-    }
-    messages.value = response.items
-    total.value = response.total
+    total.value = nextTotal
     terms.value = nextTerms
     error.value = ''
     if (silent && selected.value.size) {
-      const available = new Set(response.items.map((message) => message.id))
+      const available = new Set(availableIDs)
       selected.value = new Set(
         Array.from(selected.value).filter((id) => available.has(id)),
       )
@@ -149,6 +214,10 @@ watch(
   },
   { immediate: true },
 )
+
+watch(folderName, () => {
+  expandedThreads.value = new Set()
+})
 
 watch(
   [() => route.params.name, () => route.query.q],
@@ -235,7 +304,41 @@ function toggleSelectAll() {
     selected.value = new Set()
     return
   }
-  selected.value = new Set(messages.value.map((message) => message.id))
+  selected.value = new Set(selectableIDs.value)
+}
+
+function threadSelected(thread: MessageThread): boolean {
+  return (
+    thread.messages.length > 0 &&
+    thread.messages.every((message) => selected.value.has(message.id))
+  )
+}
+
+function toggleThreadSelection(thread: MessageThread) {
+  const next = new Set(selected.value)
+  const select = !threadSelected(thread)
+  for (const message of thread.messages) {
+    if (select) {
+      next.add(message.id)
+    } else {
+      next.delete(message.id)
+    }
+  }
+  selected.value = next
+}
+
+function toggleThreadExpanded(threadID: string) {
+  const next = new Set(expandedThreads.value)
+  if (next.has(threadID)) {
+    next.delete(threadID)
+  } else {
+    next.add(threadID)
+  }
+  expandedThreads.value = next
+}
+
+function openRowMove(message: MessageSummary) {
+  openMoveDialog([message.id])
 }
 
 function toggleSelected(id: number) {
@@ -461,7 +564,7 @@ function displayAddress(message: MessageSummary): string {
           {{
             queryText
               ? t('mail.search.resultCount', { count: total })
-              : t('folders.count', { count: total })
+              : t('folders.threadCount', { count: total })
           }}
         </span>
       </div>
@@ -482,111 +585,119 @@ function displayAddress(message: MessageSummary): string {
       </div>
 
       <EmptyState
-        v-else-if="!messages.length"
+        v-else-if="!threadRows.length"
         class="min-h-0 flex-1"
         :icon="queryText ? '🔍' : isTrash ? '🗑' : isJunk ? '🚫' : '📭'"
         :text="queryText ? t('mail.search.noResults') : t('folders.noMessages')"
       />
 
       <ul v-else class="flex-1 divide-y divide-line/70">
-        <li
-          v-for="message in messages"
-          :key="message.id"
-          class="group flex cursor-pointer items-center gap-3 px-4 py-3 transition-colors hover:bg-page sm:px-5"
-          :class="selected.has(message.id) ? 'bg-primary/5' : ''"
-          @click="openMail(message)"
+        <template
+          v-for="row in threadRows"
+          :key="row.kind === 'thread'
+            ? 'thread:' + row.thread.thread_id
+            : 'message:' + row.message.id + (row.nested ? ':nested' : '')"
         >
-          <label class="flex items-center" @click.stop>
-            <input
-              type="checkbox"
-              :checked="selected.has(message.id)"
-              class="h-4 w-4 accent-[var(--app-primary)]"
-              @change="toggleSelected(message.id)"
-            />
-          </label>
-          <UserAvatar :name="displayAddress(message)" size-class="h-9 w-9 text-xs" />
-          <div class="min-w-0 flex-1">
-            <div class="flex items-center gap-2">
-              <span
-                v-if="!message.is_read"
-                class="h-1.5 w-1.5 shrink-0 rounded-full bg-primary"
+          <li
+            v-if="row.kind === 'thread'"
+            class="group flex cursor-pointer items-center gap-3 px-4 py-3 transition-colors hover:bg-page sm:px-5"
+            :class="threadSelected(row.thread) ? 'bg-primary/5' : ''"
+            @click="openMail(row.thread.latest_message)"
+          >
+            <label class="flex items-center" @click.stop>
+              <input
+                type="checkbox"
+                :checked="threadSelected(row.thread)"
+                class="h-4 w-4 accent-[var(--app-primary)]"
+                @change="toggleThreadSelection(row.thread)"
               />
-              <span
-                class="truncate text-sm"
-                :class="message.is_read ? 'text-content-2' : 'font-semibold text-content-1'"
-              >
-                <HighlightText :text="displayName(message)" :terms="terms" />
-              </span>
-              <span
-                class="hidden truncate text-sm sm:block"
-                :class="message.is_read ? 'text-content-1' : 'font-medium text-content-1'"
-              >
-                <HighlightText
-                  :text="message.subject || t('mail.list.noSubject')"
-                  :terms="terms"
+            </label>
+            <UserAvatar
+              :name="displayAddress(row.thread.latest_message)"
+              size-class="h-9 w-9 text-xs"
+            />
+            <div class="min-w-0 flex-1">
+              <div class="flex items-center gap-2">
+                <span
+                  v-if="row.thread.unread_count"
+                  class="h-1.5 w-1.5 shrink-0 rounded-full bg-primary"
                 />
-              </span>
-              <span
-                v-if="message.has_html && !message.snippet"
-                class="hidden shrink-0 rounded-full bg-page px-2 py-0.5 text-[10px] text-content-3 md:inline"
-              >
-                HTML
-              </span>
-              <span class="ml-auto shrink-0 text-[11px] text-content-3">
-                {{ formatShortDate(message.date, locale, site.site.timezone) }}
-              </span>
+                <span
+                  class="truncate text-sm"
+                  :class="row.thread.unread_count
+                    ? 'font-semibold text-content-1'
+                    : 'text-content-2'"
+                >
+                  {{ displayName(row.thread.latest_message) }}
+                </span>
+                <span
+                  class="hidden truncate text-sm sm:block"
+                  :class="row.thread.unread_count ? 'font-medium text-content-1' : 'text-content-1'"
+                >
+                  {{ row.thread.subject || row.thread.latest_message.subject || t('mail.list.noSubject') }}
+                </span>
+                <span class="shrink-0 rounded-full bg-page px-2 py-0.5 text-[10px] text-content-3">
+                  {{ t('mail.list.threadMessages', { count: row.thread.message_count }) }}
+                </span>
+                <span
+                  v-if="row.thread.unread_count"
+                  class="hidden shrink-0 rounded-full bg-primary/10 px-2 py-0.5 text-[10px] text-primary sm:inline"
+                >
+                  {{ t('mail.list.unreadCount', { count: row.thread.unread_count }) }}
+                </span>
+                <span class="ml-auto shrink-0 text-[11px] text-content-3">
+                  {{ formatShortDate(row.thread.latest_message.date, locale, site.site.timezone) }}
+                </span>
+              </div>
+              <div class="mt-0.5 flex items-center gap-2">
+                <span class="truncate text-xs text-content-2 sm:hidden">
+                  {{ row.thread.subject || row.thread.latest_message.subject || t('mail.list.noSubject') }}
+                </span>
+                <span class="hidden truncate text-xs text-content-3 sm:block">
+                  {{
+                    row.thread.latest_message.snippet ||
+                    (row.thread.latest_message.has_html ? t('mail.list.htmlMail') : '')
+                  }}
+                </span>
+              </div>
             </div>
-            <div class="mt-0.5 flex items-center gap-2">
-              <span class="truncate text-xs text-content-2 sm:hidden">
-                <HighlightText
-                  :text="message.subject || t('mail.list.noSubject')"
-                  :terms="terms"
-                />
-              </span>
-              <span class="hidden truncate text-xs text-content-3 sm:block">
-                <HighlightText
-                  :text="message.snippet || (message.has_html ? t('mail.list.htmlMail') : '')"
-                  :terms="terms"
-                />
-              </span>
-            </div>
-          </div>
-          <button
-            v-if="isRestorable"
-            type="button"
-            class="hidden h-8 w-8 shrink-0 place-items-center rounded-full text-content-3 transition-colors hover:bg-page hover:text-primary sm:grid"
-            :title="isTrash ? t('mail.list.restore') : t('mail.list.notSpam')"
-            @click.stop="restoreRow(message)"
-          >
-            <svg class="h-4 w-4" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round">
-              <polyline points="1 4 1 10 7 10" />
-              <path d="M3.51 15a9 9 0 1 0 2.13-9.36L1 10" />
-            </svg>
-          </button>
-          <button
-            type="button"
-            class="hidden h-8 w-8 shrink-0 place-items-center rounded-full text-content-3 transition-colors hover:bg-page hover:text-primary sm:grid"
-            :title="t('mail.list.move')"
-            @click.stop="openMoveDialog([message.id])"
-          >
-            <svg class="h-4 w-4" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round">
-              <path d="M22 19a2 2 0 0 1-2 2H4a2 2 0 0 1-2-2V5a2 2 0 0 1 2-2h5l2 3h9a2 2 0 0 1 2 2z" />
-              <polyline points="12 11 15 14 12 17" />
-              <line x1="8" y1="14" x2="15" y2="14" />
-            </svg>
-          </button>
-          <button
-            type="button"
-            class="hidden h-8 w-8 shrink-0 place-items-center rounded-full text-content-3 transition-colors hover:bg-red-500/10 hover:text-red-500 sm:grid"
-            :title="isTrash ? t('mail.list.permanentDelete') : t('mail.list.delete')"
-            @click.stop="openRowDelete(message)"
-          >
-            <svg class="h-4 w-4" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round">
-              <polyline points="3 6 5 6 21 6" />
-              <path d="M19 6v14a2 2 0 0 1-2 2H7a2 2 0 0 1-2-2V6m3 0V4a2 2 0 0 1 2-2h4a2 2 0 0 1 2 2v2" />
-            </svg>
-          </button>
-        </li>
+            <button
+              type="button"
+              class="grid h-8 w-8 shrink-0 place-items-center rounded-full text-content-3 transition-colors hover:bg-page hover:text-primary"
+              :title="expandedThreads.has(row.thread.thread_id)
+                ? t('mail.list.collapseThread')
+                : t('mail.list.expandThread')"
+              @click.stop="toggleThreadExpanded(row.thread.thread_id)"
+            >
+              <svg
+                class="h-4 w-4 transition-transform"
+                :class="expandedThreads.has(row.thread.thread_id) ? 'rotate-90' : ''"
+                viewBox="0 0 24 24"
+                fill="none"
+                stroke="currentColor"
+                stroke-width="2"
+                stroke-linecap="round"
+                stroke-linejoin="round"
+              >
+                <polyline points="9 18 15 12 9 6" />
+              </svg>
+            </button>
+          </li>
+          <MailMessageRow
+            v-else
+            :message="row.message"
+            :selected="selected.has(row.message.id)"
+            :restorable="isRestorable"
+            :trash="isTrash"
+            :terms="terms"
+            :nested="row.nested"
+            @open="openMail"
+            @toggle-select="toggleSelected"
+            @move="openRowMove"
+            @remove="openRowDelete"
+            @restore="restoreRow"
+          />
+        </template>
       </ul>
 
       <div v-if="total > PAGE_SIZE" class="border-t border-line px-4 pb-3 sm:px-5">

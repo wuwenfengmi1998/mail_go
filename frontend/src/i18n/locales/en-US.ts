@@ -64,6 +64,7 @@ export default {
     empty: 'No messages',
     noMessages: 'No messages',
     count: '{count} message | {count} messages',
+    threadCount: '{count} conversation | {count} conversations',
     title: 'Folders',
     create: 'New folder',
     createTitle: 'New folder',
@@ -149,6 +150,10 @@ export default {
       noSubject: '(no subject)',
       htmlMail: '[HTML email]',
       to: 'To: {addr}',
+      threadMessages: '{count} message | {count} messages',
+      unreadCount: '{count} unread',
+      expandThread: 'Expand conversation',
+      collapseThread: 'Collapse conversation',
     },
     search: {
       title: 'Search mail',

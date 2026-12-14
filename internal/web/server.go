@@ -228,6 +228,7 @@ func (ws *WebServer) registerRoutes() {
 		authed.DELETE("/folders/:name", mailHandler.DeleteFolder)
 		authed.GET("/recipients", mailHandler.Recipients)
 		authed.GET("/search/messages", mailHandler.Search)
+		authed.GET("/folders/:name/threads", mailHandler.Threads)
 		authed.GET("/folders/:name/messages", mailHandler.Folder)
 		authed.POST("/folders/:name/empty", mailHandler.EmptyFolder)
 		authed.PUT("/messages/move", mailHandler.MoveMessages)

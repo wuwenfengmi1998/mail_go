@@ -3,6 +3,7 @@ import type {
   Folder,
   MessageDetail,
   MessageSummary,
+  MessageThread,
   Paginated,
   RecipientSuggestion,
   SearchMessagePage,
@@ -74,6 +75,20 @@ export function searchMessages(
     params.set('include_trash_junk', '1')
   }
   return request<SearchMessagePage>(`/search/messages?${params.toString()}`)
+}
+
+export function getThreads(
+  folder: string,
+  page = 1,
+  pageSize = 20,
+): Promise<Paginated<MessageThread>> {
+  const params = new URLSearchParams({
+    page: String(page),
+    page_size: String(pageSize),
+  })
+  return request<Paginated<MessageThread>>(
+    `/folders/${encodeURIComponent(folder)}/threads?${params.toString()}`,
+  )
 }
 
 export function getMessage(id: number): Promise<MessageDetail> {
