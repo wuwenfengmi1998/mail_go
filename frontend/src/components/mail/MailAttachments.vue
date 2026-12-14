@@ -2,6 +2,7 @@
 import { computed, ref } from 'vue'
 import { useI18n } from 'vue-i18n'
 import { downloadAdminAttachment } from '@/api/admin'
+import { requestBlob } from '@/api/http'
 import { downloadAttachment } from '@/api/mail'
 import type { Attachment } from '@/api/types'
 import ImageLightbox from '@/components/common/ImageLightbox.vue'
@@ -12,8 +13,9 @@ const props = withDefaults(
   defineProps<{
     attachments: Attachment[]
     admin?: boolean
+    apiBase?: string
   }>(),
-  { admin: false },
+  { admin: false, apiBase: '' },
 )
 
 const { t } = useI18n()
@@ -51,6 +53,9 @@ const lightboxImages = computed(() =>
 )
 
 function previewUrl(id: number): string {
+  if (props.apiBase) {
+    return `/api${props.apiBase}/${id}/preview`
+  }
   return props.admin ? `/api/admin/attachments/${id}/preview` : `/api/attachments/${id}/preview`
 }
 
@@ -66,9 +71,14 @@ function openLightbox(index: number) {
 async function download(attachment: Attachment) {
   localError.value = ''
   try {
-    const blob = props.admin
-      ? await downloadAdminAttachment(attachment.id)
-      : await downloadAttachment(attachment.id)
+    let blob: Blob
+    if (props.apiBase) {
+      blob = await requestBlob(`${props.apiBase}/${attachment.id}`)
+    } else if (props.admin) {
+      blob = await downloadAdminAttachment(attachment.id)
+    } else {
+      blob = await downloadAttachment(attachment.id)
+    }
     saveBlob(blob, attachment.file_name)
   } catch (err) {
     localError.value = err instanceof Error ? err.message : t('common.network')

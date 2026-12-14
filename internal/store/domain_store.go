@@ -1,6 +1,8 @@
 package store
 
 import (
+	"strings"
+
 	"mail_go/internal/db"
 
 	"gorm.io/gorm"
@@ -11,6 +13,8 @@ type DomainStore interface {
 	Create(domain *db.Domain) error
 	GetByID(id uint) (*db.Domain, error)
 	GetByName(name string) (*db.Domain, error)
+	// ExistsByNameFold 按域名大小写不敏感判断是否为已配置的本地域。
+	ExistsByNameFold(name string) (bool, error)
 	GetFirstTLSEnabledWithCert() (*db.Domain, error)
 	Update(domain *db.Domain) error
 	Delete(id uint) error
@@ -48,6 +52,15 @@ func (s *domainStoreGorm) GetByName(name string) (*db.Domain, error) {
 		return nil, err
 	}
 	return &domain, nil
+}
+
+// ExistsByNameFold 按域名（忽略大小写）判断本地域是否存在。
+func (s *domainStoreGorm) ExistsByNameFold(name string) (bool, error) {
+	var count int64
+	err := s.db.Model(&db.Domain{}).
+		Where("LOWER(name) = ?", strings.ToLower(strings.TrimSpace(name))).
+		Count(&count).Error
+	return count > 0, err
 }
 
 // GetFirstTLSEnabledWithCert retrieves the first TLS-enabled domain with certificate paths.

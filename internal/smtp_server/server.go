@@ -3,10 +3,13 @@ package smtp_server
 import (
 	"bytes"
 	"context"
+	"crypto/sha256"
 	"crypto/tls"
+	"encoding/hex"
 	"fmt"
 	"io"
 	"log"
+	"math"
 	"net"
 	"strconv"
 	"strings"
@@ -191,6 +194,13 @@ func (s *SMTPServer) sessionPort(mode smtpMode) int {
 	return port
 }
 
+// debugRecipient 是未认证入站会话中待存入调试库的收件人。
+type debugRecipient struct {
+	Address   string
+	Kind      string
+	DedupeKey string
+}
+
 // smtpSession implements the smtp.Session interface for handling a single connection.
 type smtpSession struct {
 	backend       *smtpBackend
@@ -199,6 +209,7 @@ type smtpSession struct {
 	rcpts         []string
 	localRcpts    []string
 	externalRcpts []string
+	debugRcpts    []debugRecipient
 	authenticated bool
 	userID        uint
 	email         string
@@ -322,6 +333,7 @@ func (s *smtpSession) Mail(from string, opts *smtp.MailOptions) error {
 	s.rcpts = s.rcpts[:0]
 	s.localRcpts = s.localRcpts[:0]
 	s.externalRcpts = s.externalRcpts[:0]
+	s.debugRcpts = s.debugRcpts[:0]
 	return nil
 }
 
@@ -342,22 +354,68 @@ func (s *smtpSession) Rcpt(to string, opts *smtp.RcptOptions) error {
 		return nil
 	}
 
-	// External recipient: only authenticated local users may relay.
-	if !s.authenticated {
-		s.recordFail("中继访问被拒绝")
-		return fmt.Errorf("relay access denied: %s", to)
+	domainPart := ""
+	if at := strings.LastIndex(to, "@"); at >= 0 && at < len(to)-1 {
+		domainPart = strings.TrimSpace(to[at+1:])
+	}
+	localDomain := false
+	if domainPart != "" {
+		if exists, err := s.backend.server.stores.Domains.ExistsByNameFold(domainPart); err == nil {
+			localDomain = exists
+		}
 	}
 
-	// Sender verification must have been enforced in Mail() already.
-	ob := s.backend.server.outbound
-	if ob == nil || !ob.Enabled() {
-		s.recordFail("外部投递未启用")
-		return fmt.Errorf("external delivery is disabled: %s", to)
+	if s.authenticated {
+		// 已认证用户向不存在的本地账户发信：返回 550 5.1.1，让发信方
+		// 立即发现地址错误，不进入外部投递队列，也不写入调试库。
+		if localDomain {
+			s.recordFail("收件人不存在")
+			return &smtp.SMTPError{
+				Code:         550,
+				EnhancedCode: smtp.EnhancedCode{5, 1, 1},
+				Message:      fmt.Sprintf("user unknown: %s", to),
+			}
+		}
+		// External recipient: only authenticated local users may relay.
+		// Sender verification must have been enforced in Mail() already.
+		ob := s.backend.server.outbound
+		if ob == nil || !ob.Enabled() {
+			s.recordFail("外部投递未启用")
+			return fmt.Errorf("external delivery is disabled: %s", to)
+		}
+		s.rcpts = append(s.rcpts, to)
+		s.externalRcpts = append(s.externalRcpts, to)
+		return nil
 	}
 
-	s.rcpts = append(s.rcpts, to)
-	s.externalRcpts = append(s.externalRcpts, to)
-	return nil
+	// 未认证入站：调试捕获开启且配额未满时，本地域未知账户和未配置域名
+	// 都先应答 250 以便进入 DATA；DATA 结束后仍返回原 relay denied 拒绝
+	// 响应（见 Data），邮件只保存到后台调试库。
+	if domainPart != "" && s.debugCaptureAvailable() {
+		kind := db.UnmatchedKindUnknownDomain
+		if localDomain {
+			kind = db.UnmatchedKindUnknownUser
+		}
+		s.rcpts = append(s.rcpts, to)
+		s.debugRcpts = append(s.debugRcpts, debugRecipient{Address: to, Kind: kind})
+		return nil
+	}
+
+	s.recordFail("中继访问被拒绝")
+	return fmt.Errorf("relay access denied: %s", to)
+}
+
+// debugCaptureAvailable 判断调试捕获是否开启且配额仍有空间。设置读取
+// 失败（如旧库未迁移）时按关闭处理，保持原有拒绝行为。
+func (s *smtpSession) debugCaptureAvailable() bool {
+	if s.backend == nil || s.backend.server == nil || s.backend.server.stores == nil {
+		return false
+	}
+	settings, err := s.backend.server.stores.Unmatched.GetSettings()
+	if err != nil {
+		return false
+	}
+	return settings.Enabled && settings.UsedBytes < settings.QuotaBytes
 }
 
 func (s *smtpSession) localUserByEmail(email string) (*db.User, error) {
@@ -381,6 +439,8 @@ func (s *smtpSession) Data(r io.Reader) error {
 		s.recordFail("读取邮件数据失败")
 		return fmt.Errorf("failed to read message data: %w", err)
 	}
+	// 去重指纹基于入站原始数据计算（认证结果头写入前后保持一致）。
+	contentHash := sha256.Sum256(data)
 
 	parsed, err := parseSMTPMessage(data)
 	if err != nil {
@@ -389,8 +449,8 @@ func (s *smtpSession) Data(r io.Reader) error {
 	}
 
 	// 入站发件人认证：SPF/DKIM/DMARC 仅做校验与标记，不拒收邮件。
-	// 认证提交（本地用户）跳过；无本地收件人时无需校验。
-	if s.mode == smtpModeInbound && !s.authenticated && len(s.localRcpts) > 0 && s.backend.server.authVerifier != nil {
+	// 认证提交（本地用户）跳过；本地收件人与调试暂存收件人都需要校验。
+	if s.mode == smtpModeInbound && !s.authenticated && (len(s.localRcpts) > 0 || len(s.debugRcpts) > 0) && s.backend.server.authVerifier != nil {
 		helo := ""
 		if s.smtpConn != nil {
 			helo = s.smtpConn.Hostname()
@@ -430,9 +490,54 @@ func (s *smtpSession) Data(r io.Reader) error {
 	// 阶段才可知，无法在 RCPT 阶段按收件人拒绝。
 	attTotal := attachmentSize(parsed)
 	msgBytes := messageStorageSize(parsed, data)
-	rcptUser, charged, qerr := s.reserveLocalQuota(msgBytes + attTotal)
+	perCopyBytes := msgBytes + attTotal
+	rcptUser, charged, qerr := s.reserveLocalQuota(perCopyBytes)
 	if qerr != nil {
 		return qerr
+	}
+
+	// 调试邮件预扣：先排除重试重复指纹，再按份数原子预扣配额。预扣失败
+	// 只跳过调试暂存，不影响同一事务内的真实收件人投递；若整封只有调试
+	// 收件人，Data 末尾仍返回原 451 relay denied 拒绝响应。
+	var pendingDebug []debugRecipient
+	debugReserved := int64(0)
+	if len(s.debugRcpts) > 0 {
+		seen := make(map[string]bool, len(s.debugRcpts))
+		for _, rcpt := range s.debugRcpts {
+			key := unmatchedDedupeKey(s.from, rcpt.Address, contentHash)
+			if seen[key] {
+				continue
+			}
+			seen[key] = true
+			exists, exErr := s.backend.server.stores.Unmatched.ExistsDedupeKey(key)
+			if exErr != nil {
+				log.Printf("SMTP: 调试邮件查重失败 %s: %v", rcpt.Address, exErr)
+				continue
+			}
+			if exists {
+				log.Printf("SMTP: duplicate undeliverable message skipped for %s", rcpt.Address)
+				continue
+			}
+			rcpt.DedupeKey = key
+			pendingDebug = append(pendingDebug, rcpt)
+		}
+		if len(pendingDebug) > 0 {
+			totalDebug := perCopyBytes * int64(len(pendingDebug))
+			if perCopyBytes > 0 && int64(len(pendingDebug)) > math.MaxInt64/perCopyBytes {
+				totalDebug = math.MaxInt64
+			}
+			okReserve, rErr := s.backend.server.stores.Unmatched.TryReserveQuota(totalDebug)
+			if rErr != nil {
+				log.Printf("SMTP: 调试邮件配额预扣失败: %v", rErr)
+				okReserve = false
+			}
+			if okReserve {
+				debugReserved = totalDebug
+			} else {
+				log.Printf("SMTP: 调试邮件存储配额不足，跳过暂存（%d 份）", len(pendingDebug))
+				pendingDebug = nil
+			}
+		}
 	}
 
 	// Local recipients: classify into a target folder (INBOX by default),
@@ -487,6 +592,32 @@ func (s *smtpSession) Data(r io.Reader) error {
 	s.reconcileQuota(charged, storedByUser)
 	s.msgCount += localDelivered
 
+	// 调试邮件暂存：仅写入后台调试库，不进入任何用户邮箱；失败的副本
+	// 通过配额对账回退预扣量。
+	debugCaptured := 0
+	if len(pendingDebug) > 0 {
+		helo := ""
+		if s.smtpConn != nil {
+			helo = s.smtpConn.Hostname()
+		}
+		debugStored := int64(0)
+		for _, rcpt := range pendingDebug {
+			_, stored, saveErr := s.saveUnmatchedMessage(rcpt, parsed, data, msgBytes, helo)
+			if saveErr != nil {
+				log.Printf("SMTP: failed to save undeliverable message for %s: %v", rcpt.Address, saveErr)
+				continue
+			}
+			debugStored += stored
+			debugCaptured++
+			log.Printf("SMTP: undeliverable message captured for %s (%s)", rcpt.Address, rcpt.Kind)
+		}
+		if refund := debugReserved - debugStored; refund > 0 {
+			if err := s.backend.server.stores.Unmatched.RefundQuota(refund); err != nil {
+				log.Printf("SMTP: 调试邮件配额回退失败: %v", err)
+			}
+		}
+	}
+
 	// External recipients: queue for outbound delivery.
 	externalQueued := 0
 	if len(s.externalRcpts) > 0 {
@@ -527,8 +658,18 @@ func (s *smtpSession) Data(r io.Reader) error {
 		}
 	}
 
-	s.recordDetail(fmt.Sprintf("MAIL FROM:<%s> RCPT×%d 本地投递%d 外发%d",
-		s.from, len(s.rcpts), localDelivered, externalQueued))
+	s.recordDetail(fmt.Sprintf("MAIL FROM:<%s> RCPT×%d 本地投递%d 外发%d 调试暂存%d",
+		s.from, len(s.rcpts), localDelivered, externalQueued, debugCaptured))
+	// 整封只有调试收件人时，对外仍返回与原先一致的 451 relay denied，
+	// 不向发件方暴露地址是否存在/域名是否配置，也不返回投递成功。
+	if len(s.localRcpts) == 0 && len(s.externalRcpts) == 0 && len(s.debugRcpts) > 0 {
+		s.recordFail("中继访问被拒绝")
+		return &smtp.SMTPError{
+			Code:         451,
+			EnhancedCode: smtp.EnhancedCode{4, 0, 0},
+			Message:      fmt.Sprintf("relay access denied: %s", s.debugRcpts[0].Address),
+		}
+	}
 	return nil
 }
 
@@ -738,6 +879,84 @@ func (s *smtpSession) reconcileQuota(charged, storedByUser map[uint]int64) {
 	}
 }
 
+// unmatchedDedupeKey 计算调试邮件的去重指纹：信封发件人、信封收件人与
+// 原始内容摘要（避免 451 重试造成重复入库占满配额）。
+func unmatchedDedupeKey(envelopeFrom, envelopeTo string, contentHash [32]byte) string {
+	h := sha256.New()
+	h.Write([]byte(strings.ToLower(strings.TrimSpace(envelopeFrom))))
+	h.Write([]byte{0})
+	h.Write([]byte(strings.ToLower(strings.TrimSpace(envelopeTo))))
+	h.Write([]byte{0})
+	h.Write(contentHash[:])
+	return hex.EncodeToString(h.Sum(nil))
+}
+
+// saveUnmatchedMessage 保存一封调试邮件副本及其附件。返回的 stored 是
+// 实际计费字节数（正文列 + 成功落盘的附件）。
+func (s *smtpSession) saveUnmatchedMessage(rcpt debugRecipient, parsed *parsedSMTPMessage, data []byte, baseSize int64, helo string) (*db.UnmatchedMessage, int64, error) {
+	msg := &db.UnmatchedMessage{
+		EnvelopeFrom: s.from,
+		EnvelopeTo:   rcpt.Address,
+		Kind:         rcpt.Kind,
+		ClientIP:     s.clientIP,
+		Helo:         helo,
+		MessageID:    parsed.messageID,
+		FromAddr:     parsed.fromAddr,
+		ToAddr:       parsed.toAddr,
+		CcAddr:       parsed.ccAddr,
+		Subject:      parsed.subject,
+		TextBody:     parsed.textBody,
+		HtmlBody:     parsed.htmlBody,
+		RawData:      string(data),
+		SizeBytes:    baseSize,
+		AuthSPF:      parsed.authSPF,
+		AuthDKIM:     parsed.authDKIM,
+		AuthDMARC:    parsed.authDMARC,
+		AuthDetail:   parsed.authDetail,
+		DedupeKey:    rcpt.DedupeKey,
+	}
+	unmatchedStore := s.backend.server.stores.Unmatched
+	if err := unmatchedStore.CreateMessage(msg); err != nil {
+		return nil, 0, err
+	}
+
+	savedAttachments := int64(0)
+	for _, att := range parsed.attachments {
+		if s.backend.server.storage == nil {
+			log.Printf("SMTP: attachment storage unavailable, dropping %s", att.fileName)
+			continue
+		}
+		relPath, err := s.backend.server.storage.Save(att.fileName, att.data)
+		if err != nil {
+			log.Printf("SMTP: failed to save undeliverable attachment %s: %v", att.fileName, err)
+			continue
+		}
+		rec := &db.UnmatchedAttachment{
+			UnmatchedMessageID: msg.ID,
+			FileName:           att.fileName,
+			FilePath:           relPath,
+			ContentType:        att.contentType,
+			FileSize:           int64(len(att.data)),
+		}
+		if err := unmatchedStore.AddAttachment(rec); err != nil {
+			log.Printf("SMTP: failed to create undeliverable attachment record: %v", err)
+			_ = s.backend.server.storage.Delete(relPath)
+			continue
+		}
+		savedAttachments += rec.FileSize
+	}
+
+	total := baseSize + savedAttachments
+	if total != msg.SizeBytes {
+		if err := unmatchedStore.UpdateMessageSize(msg.ID, total); err != nil {
+			log.Printf("SMTP: failed to update undeliverable message size: %v", err)
+		} else {
+			msg.SizeBytes = total
+		}
+	}
+	return msg, total, nil
+}
+
 // saveMessage 存储一封邮件及其附件。配额由调用方预扣并对账：本函数返回
 // 实际落库的总字节数（邮件记录 SizeBytes + 附件），调用方据此退还未落库
 // 的预扣量；Mails.Create 失败时附件尚未处理，调用方应退还全部预扣量。
@@ -803,6 +1022,7 @@ func (s *smtpSession) Reset() {
 	s.rcpts = s.rcpts[:0]
 	s.localRcpts = s.localRcpts[:0]
 	s.externalRcpts = s.externalRcpts[:0]
+	s.debugRcpts = s.debugRcpts[:0]
 }
 
 // Logout is called when the SMTP connection is closed.

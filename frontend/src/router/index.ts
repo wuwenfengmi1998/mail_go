@@ -145,6 +145,16 @@ const router = createRouter({
           component: () => import('@/views/admin/ProtocolLogsView.vue'),
         },
         {
+          path: 'unmatched-mails',
+          name: 'admin-unmatched-mails',
+          component: () => import('@/views/admin/UnmatchedMailsView.vue'),
+        },
+        {
+          path: 'unmatched-mails/:id(\\d+)',
+          name: 'admin-unmatched-mail',
+          component: () => import('@/views/admin/UnmatchedMailView.vue'),
+        },
+        {
           path: 'connections',
           name: 'admin-connections',
           component: () => import('@/views/admin/ConnectionsView.vue'),

@@ -278,6 +278,15 @@ func (ws *WebServer) registerRoutes() {
 			admin.GET("/protocol-logs", adminHandler.ListProtocolLogs)
 			admin.POST("/protocol-logs/cleanup", adminHandler.CleanupProtocolLogs)
 
+			admin.GET("/unmatched-mails", adminHandler.ListUnmatchedMails)
+			admin.GET("/unmatched-mails/:id", adminHandler.GetUnmatchedMail)
+			admin.DELETE("/unmatched-mails/:id", adminHandler.DeleteUnmatchedMail)
+			admin.POST("/unmatched-mails/batch-delete", adminHandler.BatchDeleteUnmatchedMails)
+			admin.POST("/unmatched-mails/clear", adminHandler.ClearUnmatchedMails)
+			admin.PUT("/unmatched-mails/settings", adminHandler.UpdateUnmatchedSettings)
+			admin.GET("/unmatched-mail-attachments/:id", adminHandler.AdminDownloadUnmatchedAttachment)
+			admin.GET("/unmatched-mail-attachments/:id/preview", adminHandler.AdminPreviewUnmatchedAttachment)
+
 			admin.GET("/connections", adminHandler.ListConnections)
 			admin.POST("/connections/:id/disconnect", adminHandler.DisconnectConnection)
 		}

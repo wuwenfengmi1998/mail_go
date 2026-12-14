@@ -323,3 +323,69 @@ type AutoClassifyRule struct {
 func (AutoClassifyRule) TableName() string {
 	return "auto_classify_rules"
 }
+
+// 调试捕获邮件类型：本地域但账户不存在 / 未配置的域名。
+const (
+	UnmatchedKindUnknownUser   = "unknown_user"
+	UnmatchedKindUnknownDomain = "unknown_domain"
+)
+
+// UnmatchedMessage 保存仅用于后台调试的未投递邮件副本（收件账户不存在
+// 或收件域未配置）。这类邮件不会进入任何用户邮箱，SMTP 对外仍返回拒绝。
+type UnmatchedMessage struct {
+	ID           uint   `gorm:"primaryKey" json:"id"`
+	EnvelopeFrom string `gorm:"size:512" json:"envelope_from"`
+	EnvelopeTo   string `gorm:"size:512;index" json:"envelope_to"`
+	Kind         string `gorm:"size:32;index" json:"kind"`
+	ClientIP     string `gorm:"size:64" json:"client_ip"`
+	Helo         string `gorm:"size:255" json:"helo"`
+	MessageID    string `gorm:"size:255;index" json:"message_id"`
+	FromAddr     string `gorm:"size:512" json:"from_addr"`
+	ToAddr       string `gorm:"size:2048" json:"to_addr"`
+	CcAddr       string `gorm:"size:2048" json:"cc_addr"`
+	Subject      string `gorm:"size:1024" json:"subject"`
+	TextBody     string `gorm:"type:mediumtext" json:"text_body"`
+	HtmlBody     string `gorm:"type:mediumtext" json:"html_body"`
+	RawData      string `gorm:"type:mediumtext" json:"raw_data"`
+	// SizeBytes 是该记录计费的完整存储量（正文列 + 已成功落盘的附件）；
+	// 配额已用量按此字段汇总，删除时据此回退/重算。
+	SizeBytes  int64  `gorm:"default:0" json:"size_bytes"`
+	AuthSPF    string `gorm:"size:16" json:"auth_spf"`
+	AuthDKIM   string `gorm:"size:16" json:"auth_dkim"`
+	AuthDMARC  string `gorm:"size:16" json:"auth_dmarc"`
+	AuthDetail string `gorm:"size:512" json:"auth_detail"`
+	// DedupeKey 由信封发件人、信封收件人与原始内容摘要组成，用于识别
+	// 4xx 重试造成的重复投递，避免重复占用调试存储配额。
+	DedupeKey string    `gorm:"size:64;uniqueIndex" json:"-"`
+	CreatedAt time.Time `gorm:"index" json:"created_at"`
+}
+
+// TableName specifies the table name for UnmatchedMessage.
+func (UnmatchedMessage) TableName() string { return "unmatched_messages" }
+
+// UnmatchedAttachment 是调试邮件副本的附件记录。
+type UnmatchedAttachment struct {
+	ID                 uint      `gorm:"primaryKey" json:"id"`
+	UnmatchedMessageID uint      `gorm:"index;not null" json:"unmatched_message_id"`
+	FileName           string    `gorm:"size:255;not null" json:"file_name"`
+	FilePath           string    `gorm:"size:512;not null" json:"file_path"`
+	ContentType        string    `gorm:"size:128" json:"content_type"`
+	FileSize           int64     `json:"file_size"`
+	CreatedAt          time.Time `json:"created_at"`
+}
+
+// TableName specifies the table name for UnmatchedAttachment.
+func (UnmatchedAttachment) TableName() string { return "unmatched_attachments" }
+
+// UnmatchedMailboxState 是调试邮件存储的单行状态（ID 恒为 1），保存捕获
+// 开关、存储配额与已用量。配额预扣与用户邮箱一样使用原子条件更新。
+type UnmatchedMailboxState struct {
+	ID         uint      `gorm:"primaryKey" json:"id"`
+	Enabled    bool      `gorm:"not null;default:true" json:"enabled"`
+	QuotaBytes int64     `gorm:"not null" json:"quota_bytes"`
+	UsedBytes  int64     `gorm:"not null;default:0" json:"used_bytes"`
+	UpdatedAt  time.Time `json:"updated_at"`
+}
+
+// TableName specifies the table name for UnmatchedMailboxState.
+func (UnmatchedMailboxState) TableName() string { return "unmatched_mailbox_states" }

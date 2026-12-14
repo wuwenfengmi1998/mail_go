@@ -244,3 +244,47 @@ export interface ConnectionsPage {
   items: ConnectionInfo[]
   counts: { total: number; smtp: number; imap: number; pop3: number }
 }
+
+export interface UnmatchedMail {
+  id: number
+  envelope_from: string
+  envelope_to: string
+  kind: 'unknown_user' | 'unknown_domain' | string
+  client_ip: string
+  helo: string
+  message_id: string
+  from_addr: string
+  from_name: string
+  from_email: string
+  to_addr: string
+  subject: string
+  size_bytes: number
+  auth_spf: string
+  auth_dkim: string
+  auth_dmarc: string
+  auth_detail: string
+  created_at: string
+  text_body?: string
+  html_body?: string
+  raw_data?: string
+  attachments?: Attachment[]
+}
+
+export interface UnmatchedMailDetail extends UnmatchedMail {
+  text_body: string
+  html_body: string
+  raw_data: string
+  attachments: Attachment[]
+}
+
+export interface UnmatchedMailPage extends Paginated<UnmatchedMail> {
+  enabled: boolean
+  quota_bytes: number
+  used_bytes: number
+}
+
+export interface UnmatchedMailSettings {
+  enabled: boolean
+  quota_bytes: number
+  used_bytes: number
+}

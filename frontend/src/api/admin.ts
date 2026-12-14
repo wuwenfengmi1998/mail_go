@@ -11,6 +11,9 @@ import type {
   OutboundPage,
   Paginated,
   ProtocolLogPage,
+  UnmatchedMailDetail,
+  UnmatchedMailPage,
+  UnmatchedMailSettings,
   User,
 } from './types'
 
@@ -208,4 +211,62 @@ export function getConnections(): Promise<ConnectionsPage> {
 
 export function disconnectConnection(id: number): Promise<void> {
   return request<void>(`/admin/connections/${id}/disconnect`, { method: 'POST' })
+}
+
+export interface UnmatchedMailFilters {
+  page: number
+  pageSize: number
+  q: string
+  kind: string
+  from: string
+  to: string
+}
+
+export function getUnmatchedMails(filters: UnmatchedMailFilters): Promise<UnmatchedMailPage> {
+  const params = new URLSearchParams({
+    page: String(filters.page),
+    page_size: String(filters.pageSize),
+  })
+  if (filters.q) params.set('q', filters.q)
+  if (filters.kind) params.set('kind', filters.kind)
+  if (filters.from) params.set('from', filters.from)
+  if (filters.to) params.set('to', filters.to)
+  return request<UnmatchedMailPage>(`/admin/unmatched-mails?${params.toString()}`)
+}
+
+export function getUnmatchedMail(id: number): Promise<UnmatchedMailDetail> {
+  return request<UnmatchedMailDetail>(`/admin/unmatched-mails/${id}`)
+}
+
+export function deleteUnmatchedMail(id: number): Promise<void> {
+  return request<void>(`/admin/unmatched-mails/${id}`, { method: 'DELETE' })
+}
+
+export function batchDeleteUnmatchedMails(
+  ids: number[],
+): Promise<{ deleted: number; freed_bytes: number }> {
+  return request<{ deleted: number; freed_bytes: number }>('/admin/unmatched-mails/batch-delete', {
+    method: 'POST',
+    body: JSON.stringify({ ids }),
+  })
+}
+
+export function clearUnmatchedMails(): Promise<{ deleted: number; freed_bytes: number }> {
+  return request<{ deleted: number; freed_bytes: number }>('/admin/unmatched-mails/clear', {
+    method: 'POST',
+  })
+}
+
+export function updateUnmatchedSettings(payload: {
+  enabled?: boolean
+  quota_gb?: number
+}): Promise<UnmatchedMailSettings> {
+  return request<UnmatchedMailSettings>('/admin/unmatched-mails/settings', {
+    method: 'PUT',
+    body: JSON.stringify(payload),
+  })
+}
+
+export function downloadUnmatchedAttachment(id: number): Promise<Blob> {
+  return requestBlob(`/admin/unmatched-mail-attachments/${id}`)
 }
