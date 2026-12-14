@@ -227,6 +227,8 @@ export default {
       replyingTo: '返信中：{name}',
       replyFrom: '差出人',
       replyDate: '日時',
+      expandReplyContext: '返信コンテキストを展開',
+      collapseReplyContext: '返信コンテキストを折りたたむ',
     },
     settings: {
       title: '設定',

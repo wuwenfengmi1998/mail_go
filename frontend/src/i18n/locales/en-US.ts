@@ -227,6 +227,8 @@ export default {
       replyingTo: 'Replying to: {name}',
       replyFrom: 'From',
       replyDate: 'Date',
+      expandReplyContext: 'Expand reply context',
+      collapseReplyContext: 'Collapse reply context',
     },
     settings: {
       title: 'Settings',

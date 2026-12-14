@@ -227,6 +227,8 @@ export default {
       replyingTo: '正在回复：{name}',
       replyFrom: '发件人',
       replyDate: '时间',
+      expandReplyContext: '展开回复上下文',
+      collapseReplyContext: '收起回复上下文',
     },
     settings: {
       title: '设置',

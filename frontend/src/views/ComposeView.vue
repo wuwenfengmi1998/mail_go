@@ -13,6 +13,7 @@ import { useAuthStore } from '@/stores/auth'
 import { useFoldersStore } from '@/stores/folders'
 import { useSiteStore } from '@/stores/site'
 import { formatBytes, formatDateTime } from '@/utils/format'
+import { emailSrcdoc } from '@/utils/mailHtml'
 
 const { t, locale } = useI18n()
 const route = useRoute()
@@ -30,10 +31,15 @@ const files = ref<File[]>([])
 const sending = ref(false)
 const error = ref('')
 const replyTarget = ref<MessageDetail | null>(null)
+const replyCardOpen = ref(false)
+const replyFrame = ref<HTMLIFrameElement | null>(null)
 let quill: Quill | null = null
 
 const usedBytes = computed(() => auth.user?.used_bytes ?? 0)
 const quotaBytes = computed(() => auth.user?.quota_bytes ?? 0)
+const replyFrameHtml = computed(() =>
+  replyTarget.value?.html_body ? emailSrcdoc(replyTarget.value.html_body) : '',
+)
 const replyId = computed(() => {
   const value = route.query.reply
   if (typeof value !== 'string') return 0
@@ -147,6 +153,14 @@ function cancel() {
 function fileSize(size: number): string {
   return formatBytes(size)
 }
+
+function resizeReplyFrame() {
+  const element = replyFrame.value
+  if (!element?.contentDocument?.body) {
+    return
+  }
+  element.style.height = `${Math.min(element.contentDocument.body.scrollHeight + 20, 420)}px`
+}
 </script>
 
 <template>
@@ -190,28 +204,76 @@ function fileSize(size: number): string {
         v-if="replyTarget"
         class="border-b border-line bg-page/30 px-4 py-3 sm:px-5"
       >
-        <div class="rounded-xl border border-line bg-surface px-3 py-2.5 text-xs">
-          <p class="font-medium text-content-1">
-            {{ t('mail.compose.replyingTo', { name: replyTarget.from_name || replyTarget.from_email }) }}
-          </p>
-          <dl class="mt-2 grid gap-1 sm:grid-cols-[5.5rem_1fr]">
-            <dt class="text-content-3">{{ t('mail.compose.replyFrom') }}</dt>
-            <dd class="min-w-0 truncate text-content-2">
-              {{ replyTarget.from_addr || replyTarget.from_email }}
-            </dd>
-            <dt class="text-content-3">{{ t('mail.compose.to') }}</dt>
-            <dd class="min-w-0 truncate text-content-2">
-              {{ replyTarget.to_addr || t('common.none') }}
-            </dd>
-            <dt class="text-content-3">{{ t('mail.compose.replyDate') }}</dt>
-            <dd class="min-w-0 truncate text-content-2">
-              {{ formatDateTime(replyTarget.date, locale, site.site.timezone, false) }}
-            </dd>
-            <dt class="text-content-3">{{ t('mail.compose.subject') }}</dt>
-            <dd class="min-w-0 truncate text-content-2">
-              {{ replyTarget.subject || t('mail.list.noSubject') }}
-            </dd>
-          </dl>
+        <div class="overflow-hidden rounded-xl border border-line bg-surface text-xs">
+          <button
+            type="button"
+            class="flex w-full items-center gap-3 px-3 py-2.5 text-left transition-colors hover:bg-page/60"
+            :aria-expanded="replyCardOpen"
+            :title="replyCardOpen
+              ? t('mail.compose.collapseReplyContext')
+              : t('mail.compose.expandReplyContext')"
+            @click="replyCardOpen = !replyCardOpen"
+          >
+            <span class="min-w-0 flex-1">
+              <span class="block truncate font-medium text-content-1">
+                {{ t('mail.compose.replyingTo', { name: replyTarget.from_name || replyTarget.from_email }) }}
+              </span>
+              <span v-if="!replyCardOpen" class="mt-0.5 block truncate text-content-3">
+                {{ replyTarget.subject || t('mail.list.noSubject') }} ·
+                {{ formatDateTime(replyTarget.date, locale, site.site.timezone, false) }}
+              </span>
+            </span>
+            <svg
+              class="h-4 w-4 shrink-0 text-content-3 transition-transform"
+              :class="replyCardOpen ? 'rotate-180' : ''"
+              viewBox="0 0 24 24"
+              fill="none"
+              stroke="currentColor"
+              stroke-width="2"
+              stroke-linecap="round"
+              stroke-linejoin="round"
+            >
+              <path d="m6 9 6 6 6-6" />
+            </svg>
+          </button>
+
+          <div v-if="replyCardOpen" class="border-t border-line px-3 py-2.5">
+            <dl class="grid gap-1 sm:grid-cols-[5.5rem_1fr]">
+              <dt class="text-content-3">{{ t('mail.compose.replyFrom') }}</dt>
+              <dd class="min-w-0 truncate text-content-2">
+                {{ replyTarget.from_addr || replyTarget.from_email }}
+              </dd>
+              <dt class="text-content-3">{{ t('mail.compose.to') }}</dt>
+              <dd class="min-w-0 truncate text-content-2">
+                {{ replyTarget.to_addr || t('common.none') }}
+              </dd>
+              <dt class="text-content-3">{{ t('mail.compose.replyDate') }}</dt>
+              <dd class="min-w-0 truncate text-content-2">
+                {{ formatDateTime(replyTarget.date, locale, site.site.timezone, false) }}
+              </dd>
+              <dt class="text-content-3">{{ t('mail.compose.subject') }}</dt>
+              <dd class="min-w-0 truncate text-content-2">
+                {{ replyTarget.subject || t('mail.list.noSubject') }}
+              </dd>
+            </dl>
+            <div
+              v-if="replyTarget.html_body"
+              class="mt-3 overflow-hidden rounded-lg border border-line bg-white"
+            >
+              <iframe
+                ref="replyFrame"
+                class="w-full min-h-16 bg-white"
+                :srcdoc="replyFrameHtml"
+                sandbox="allow-same-origin allow-popups allow-popups-to-escape-sandbox"
+                referrerpolicy="no-referrer"
+                @load="resizeReplyFrame"
+              />
+            </div>
+            <pre
+              v-else-if="replyTarget.text_body"
+              class="mt-3 max-h-80 overflow-y-auto whitespace-pre-wrap break-words rounded-lg bg-page/40 px-3 py-2 font-sans text-xs leading-6 text-content-2"
+            >{{ replyTarget.text_body }}</pre>
+          </div>
         </div>
       </section>
 
