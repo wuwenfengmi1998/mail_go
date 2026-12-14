@@ -262,8 +262,11 @@ func (ws *WebServer) registerRoutes() {
 
 			admin.GET("/mails", adminHandler.ListMails)
 			admin.GET("/mails/:id", adminHandler.AdminViewMail)
+			admin.GET("/attachments", adminHandler.ListAdminAttachments)
 			admin.GET("/attachments/:id", adminHandler.AdminDownloadAttachment)
 			admin.GET("/attachments/:id/preview", adminHandler.AdminPreviewAttachment)
+			admin.DELETE("/attachments/:id", adminHandler.DeleteAdminAttachment)
+			admin.POST("/users/recalculate-usage", adminHandler.RecalculateUserUsage)
 
 			admin.GET("/outbound", adminHandler.ListOutbound)
 			admin.POST("/outbound/:id/retry", adminHandler.RetryOutbound)

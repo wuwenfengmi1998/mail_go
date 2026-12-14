@@ -2,6 +2,7 @@ package handlers
 
 import (
 	"crypto/tls"
+	"errors"
 	"fmt"
 	"log"
 	"net/http"
@@ -853,6 +854,96 @@ func (h *AdminHandler) AdminViewMail(c *gin.Context) {
 		owner = user.Username
 	}
 	ok(c, toMessageDetail(message, attachments, owner))
+}
+
+type adminAttachmentDTO struct {
+	ID             uint      `json:"id"`
+	MessageID      uint      `json:"message_id"`
+	MessageExists  bool      `json:"message_exists"`
+	MessageSubject string    `json:"message_subject"`
+	UserID         uint      `json:"user_id"`
+	OwnerUsername  string    `json:"owner_username"`
+	OwnerEmail     string    `json:"owner_email"`
+	FileName       string    `json:"file_name"`
+	FileSize       int64     `json:"file_size"`
+	ContentType    string    `json:"content_type"`
+	CreatedAt      time.Time `json:"created_at"`
+}
+
+// ListAdminAttachments 返回全部用户的附件列表（支持分页与关键字筛选）。
+func (h *AdminHandler) ListAdminAttachments(c *gin.Context) {
+	page, size := parsePage(c, 20)
+	query := strings.TrimSpace(c.Query("q"))
+
+	rows, total, err := h.stores.Attachments.ListForAdmin(page, size, query)
+	if err != nil {
+		failKey(c, http.StatusInternalServerError, "load_attachments_failed", "加载附件列表失败: %v", err)
+		return
+	}
+
+	items := make([]adminAttachmentDTO, 0, len(rows))
+	for _, row := range rows {
+		ownerEmail := row.Username
+		if row.Username != "" && row.DomainName != "" {
+			ownerEmail = row.Username + "@" + row.DomainName
+		}
+		items = append(items, adminAttachmentDTO{
+			ID:             row.ID,
+			MessageID:      row.MessageID,
+			MessageExists:  row.MessageExists,
+			MessageSubject: row.MessageSubject,
+			UserID:         row.UserID,
+			OwnerUsername:  row.Username,
+			OwnerEmail:     ownerEmail,
+			FileName:       row.FileName,
+			FileSize:       row.FileSize,
+			ContentType:    row.ContentType,
+			CreatedAt:      row.CreatedAt,
+		})
+	}
+	ok(c, paginated(items, total, page, size))
+}
+
+// DeleteAdminAttachment 删除指定附件：移除磁盘文件、删除记录并回退所属
+// 用户的已用空间；原邮件本身保留。
+func (h *AdminHandler) DeleteAdminAttachment(c *gin.Context) {
+	attachment := h.adminAttachment(c)
+	if attachment == nil {
+		return
+	}
+
+	var ownerID uint
+	if message, err := h.stores.Mails.GetByID(attachment.MessageID); err == nil {
+		ownerID = message.UserID
+	}
+
+	if h.storage != nil {
+		if err := h.storage.Delete(attachment.FilePath); err != nil {
+			failKey(c, http.StatusInternalServerError, "delete_attachment_file_failed", "删除附件文件失败: %v", err)
+			return
+		}
+	}
+	if err := h.stores.DeleteAttachment(attachment, ownerID); err != nil {
+		if errors.Is(err, store.ErrRecordNotFound) {
+			failKey(c, http.StatusNotFound, "attachment_not_found", "附件不存在")
+			return
+		}
+		failKey(c, http.StatusInternalServerError, "delete_attachment_failed", "删除附件失败: %v", err)
+		return
+	}
+	log.Printf("admin: 已删除附件 %d（所属用户 %d）", attachment.ID, ownerID)
+	noContent(c)
+}
+
+// RecalculateUserUsage 按邮件与附件记录重算全部用户的已用空间。
+func (h *AdminHandler) RecalculateUserUsage(c *gin.Context) {
+	count, err := h.stores.Users.RecalculateUsedBytes()
+	if err != nil {
+		failKey(c, http.StatusInternalServerError, "recalculate_usage_failed", "重新计算用户占用大小失败: %v", err)
+		return
+	}
+	log.Printf("admin: 已重新计算 %d 位用户的占用大小", count)
+	ok(c, gin.H{"updated_users": count})
 }
 
 // AdminDownloadAttachment serves an attachment file for admin.

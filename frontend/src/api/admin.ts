@@ -1,5 +1,6 @@
 import { request, requestBlob } from './http'
 import type {
+  AdminAttachment,
   AdminDashboard,
   BanItem,
   ConnectionsPage,
@@ -122,6 +123,26 @@ export function getMail(id: number): Promise<MessageDetail> {
 
 export function downloadAdminAttachment(id: number): Promise<Blob> {
   return requestBlob(`/admin/attachments/${id}`)
+}
+
+export function getAttachments(
+  page = 1,
+  pageSize = 20,
+  query = '',
+): Promise<Paginated<AdminAttachment>> {
+  const params = new URLSearchParams({ page: String(page), page_size: String(pageSize) })
+  if (query) {
+    params.set('q', query)
+  }
+  return request<Paginated<AdminAttachment>>(`/admin/attachments?${params.toString()}`)
+}
+
+export function deleteAdminAttachment(id: number): Promise<void> {
+  return request<void>(`/admin/attachments/${id}`, { method: 'DELETE' })
+}
+
+export function recalculateUserUsage(): Promise<{ updated_users: number }> {
+  return request<{ updated_users: number }>('/admin/users/recalculate-usage', { method: 'POST' })
 }
 
 export function getOutbound(

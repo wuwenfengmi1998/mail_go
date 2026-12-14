@@ -1,10 +1,29 @@
 package store
 
 import (
+	"time"
+
 	"mail_go/internal/db"
 
 	"gorm.io/gorm"
 )
+
+// AttachmentListItem 是管理端附件列表的一行：附件本身信息加上所属邮件
+// 与用户信息（联表查询得到）。关联邮件已被删除时 MessageExists 为 false，
+// 所属用户字段为空。
+type AttachmentListItem struct {
+	ID             uint
+	MessageID      uint
+	FileName       string
+	FileSize       int64
+	ContentType    string
+	CreatedAt      time.Time
+	MessageExists  bool
+	MessageSubject string
+	UserID         uint
+	Username       string
+	DomainName     string
+}
 
 // AttachmentStore defines the interface for attachment data operations.
 type AttachmentStore interface {
@@ -13,6 +32,9 @@ type AttachmentStore interface {
 	ListByMessage(messageID uint) ([]db.Attachment, error)
 	// ListNamesByMessages 批量查询多封邮件的附件文件名（搜索匹配用）。
 	ListNamesByMessages(messageIDs []uint) (map[uint][]string, error)
+	// ListForAdmin 分页查询全部附件（管理端文件管理页），可按文件名、
+	// 所属用户、邮件主题或域名模糊筛选。
+	ListForAdmin(page, size int, query string) ([]AttachmentListItem, int64, error)
 	Delete(id uint) error
 	DeleteByMessage(messageID uint) error
 }
@@ -76,6 +98,78 @@ func (s *attachmentStoreGorm) ListNamesByMessages(messageIDs []uint) (map[uint][
 		}
 	}
 	return result, nil
+}
+
+// ListForAdmin 分页查询全部附件（管理端文件管理页）。query 非空时模糊
+// 匹配文件名、用户名、域名或邮件主题。
+func (s *attachmentStoreGorm) ListForAdmin(page, size int, query string) ([]AttachmentListItem, int64, error) {
+	type row struct {
+		ID             uint
+		MessageID      uint
+		FileName       string
+		FileSize       int64
+		ContentType    string
+		CreatedAt      time.Time
+		MessageRef     uint
+		MessageSubject string
+		UserID         uint
+		Username       string
+		DomainName     string
+	}
+
+	base := func() *gorm.DB {
+		q := s.db.Table("attachments AS a").
+			Joins("LEFT JOIN messages AS m ON m.id = a.message_id").
+			Joins("LEFT JOIN users AS u ON u.id = m.user_id").
+			Joins("LEFT JOIN domains AS d ON d.id = u.domain_id")
+		if query != "" {
+			like := "%" + query + "%"
+			q = q.Where(
+				"a.file_name LIKE ? OR u.username LIKE ? OR d.name LIKE ? OR m.subject LIKE ?",
+				like, like, like, like,
+			)
+		}
+		return q
+	}
+
+	var total int64
+	if err := base().Count(&total).Error; err != nil {
+		return nil, 0, err
+	}
+
+	offset := (page - 1) * size
+	if offset < 0 {
+		offset = 0
+	}
+	var rows []row
+	if err := base().
+		Select(`a.id, a.message_id, a.file_name, a.file_size, a.content_type,
+			a.created_at, COALESCE(m.id, 0) AS message_ref, m.subject AS message_subject,
+			COALESCE(u.id, 0) AS user_id, u.username AS username,
+			COALESCE(d.name, '') AS domain_name`).
+		Order("a.created_at DESC, a.id DESC").
+		Offset(offset).Limit(size).
+		Scan(&rows).Error; err != nil {
+		return nil, 0, err
+	}
+
+	items := make([]AttachmentListItem, 0, len(rows))
+	for _, r := range rows {
+		items = append(items, AttachmentListItem{
+			ID:             r.ID,
+			MessageID:      r.MessageID,
+			FileName:       r.FileName,
+			FileSize:       r.FileSize,
+			ContentType:    r.ContentType,
+			CreatedAt:      r.CreatedAt,
+			MessageExists:  r.MessageRef != 0,
+			MessageSubject: r.MessageSubject,
+			UserID:         r.UserID,
+			Username:       r.Username,
+			DomainName:     r.DomainName,
+		})
+	}
+	return items, total, nil
 }
 
 // Delete removes an attachment by ID.

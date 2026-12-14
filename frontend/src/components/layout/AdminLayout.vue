@@ -46,6 +46,14 @@ const menuItems: AdminMenuItem[] = [
     ],
   },
   {
+    name: 'admin-files',
+    labelKey: 'admin.nav.files',
+    iconPaths: [
+      'M14 2H6a2 2 0 0 0-2 2v16a2 2 0 0 0 2 2h12a2 2 0 0 0 2-2V8z',
+      'M14 2v6h6',
+    ],
+  },
+  {
     name: 'admin-outbound',
     labelKey: 'admin.nav.outbound',
     iconPaths: ['m22 2-7 20-4-9-9-4 20-7z', 'M22 2 11 13'],

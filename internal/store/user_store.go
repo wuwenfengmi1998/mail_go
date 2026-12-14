@@ -38,6 +38,9 @@ type UserStore interface {
 	// TryReserveQuota 原子预扣 delta 字节：仅在不超过配额时生效并返回 true，
 	// 否则不做任何修改返回 false。防止并发提交绕过配额检查（TOCTOU）。
 	TryReserveQuota(userID uint, delta int64) (bool, error)
+	// RecalculateUsedBytes 按邮件正文大小与附件大小重新计算全部用户的
+	// used_bytes（覆盖旧值），返回用户数量。
+	RecalculateUsedBytes() (int64, error)
 }
 
 // userStoreGorm implements UserStore using GORM.
@@ -214,6 +217,29 @@ func (s *userStoreGorm) TryReserveQuota(userID uint, delta int64) (bool, error) 
 		return false, res.Error
 	}
 	return res.RowsAffected == 1, nil
+}
+
+// RecalculateUsedBytes 按当前数据库记录重算全部用户的 used_bytes：
+// 邮件本身的 SizeBytes 之和 + 其所有邮件下附件的 FileSize 之和。
+// 找不到所属邮件的孤立附件不计入任何用户；无内容的用户重置为 0。
+// 单条 UPDATE 在事务内执行，SQLite 与 MySQL 均适用。
+func (s *userStoreGorm) RecalculateUsedBytes() (int64, error) {
+	var count int64
+	err := s.db.Transaction(func(tx *gorm.DB) error {
+		if err := tx.Model(&db.User{}).Count(&count).Error; err != nil {
+			return err
+		}
+		return tx.Exec(`
+UPDATE users SET used_bytes =
+  COALESCE((SELECT SUM(messages.size_bytes) FROM messages WHERE messages.user_id = users.id), 0) +
+  COALESCE((SELECT SUM(attachments.file_size) FROM attachments
+            JOIN messages ON messages.id = attachments.message_id
+            WHERE messages.user_id = users.id), 0)`).Error
+	})
+	if err != nil {
+		return 0, err
+	}
+	return count, nil
 }
 
 // UpdatePassword updates the password hash for a user and clears the

@@ -79,6 +79,20 @@ export interface Attachment {
   content_type: string
 }
 
+export interface AdminAttachment {
+  id: number
+  message_id: number
+  message_exists: boolean
+  message_subject: string
+  user_id: number
+  owner_username: string
+  owner_email: string
+  file_name: string
+  file_size: number
+  content_type: string
+  created_at: string
+}
+
 export interface RecipientSuggestion {
   name: string
   email: string

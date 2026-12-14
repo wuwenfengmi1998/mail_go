@@ -5,6 +5,8 @@ import (
 
 	"mail_go/internal/db"
 	"mail_go/internal/storage"
+
+	"gorm.io/gorm"
 )
 
 // PurgeMessages 永久删除一批邮件：逐封删除附件文件并回退其占用的配额、
@@ -38,4 +40,30 @@ func (s *Stores) PurgeMessages(att *storage.AttachmentStorage, userID uint, msgs
 		return nil
 	}
 	return s.Mails.DeleteMany(ids)
+}
+
+// DeleteAttachment 删除附件记录并回退所属用户的附件配额（事务内完成）。
+// 记录已不存在（并发删除）时返回 ErrRecordNotFound，不重复回退配额；
+// 回退时不会把 used_bytes 扣成负数，避免历史脏数据导致负数显示。
+func (s *Stores) DeleteAttachment(att *db.Attachment, ownerID uint) error {
+	if att == nil {
+		return ErrRecordNotFound
+	}
+	return s.database.Transaction(func(tx *gorm.DB) error {
+		res := tx.Delete(&db.Attachment{}, att.ID)
+		if res.Error != nil {
+			return res.Error
+		}
+		if res.RowsAffected == 0 {
+			return ErrRecordNotFound
+		}
+		if ownerID != 0 && att.FileSize > 0 {
+			return tx.Model(&db.User{}).Where("id = ?", ownerID).
+				Update("used_bytes", gorm.Expr(
+					"CASE WHEN used_bytes >= ? THEN used_bytes - ? ELSE 0 END",
+					att.FileSize, att.FileSize,
+				)).Error
+		}
+		return nil
+	})
 }

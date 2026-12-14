@@ -125,6 +125,11 @@ const router = createRouter({
           component: () => import('@/views/admin/MailsView.vue'),
         },
         {
+          path: 'files',
+          name: 'admin-files',
+          component: () => import('@/views/admin/FilesView.vue'),
+        },
+        {
           path: 'mails/:id(\\d+)',
           name: 'admin-mail',
           component: () => import('@/views/admin/AdminMailView.vue'),
