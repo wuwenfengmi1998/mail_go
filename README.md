@@ -3,7 +3,7 @@
 > English | [中文](README_cn.md)
 
 A lightweight mail system written in Go, integrating SMTP / IMAP / POP3 protocol servers and a web admin interface.
-Web frontend layout: top navigation + left folder sidebar + mail list (three-column design).
+The web UI is responsive: a three-pane layout (top navigation + folder sidebar + mail list) on desktop, and a bottom tab bar on mobile.
 
 ## Features
 
@@ -11,8 +11,8 @@ Web frontend layout: top navigation + left folder sidebar + mail list (three-col
 - **Inbound sender authentication**: SPF / DKIM / DMARC verification for anonymous inbound mail, with results written to `Authentication-Results` and shown in the web mail view; tag-only by default (no rejection) to avoid breaking forwarded mail, disable with `[smtp] inbound_auth = "off"`
 - **External delivery**: authenticated users can send mail to external addresses (Gmail/Outlook, etc.), with a built-in outbound queue, **concurrent worker pool delivery** (default 4 workers + max 2 concurrent connections per recipient domain), direct MX delivery, STARTTLS, exponential backoff retry, bounce notifications and DKIM signing
 - **Multi-language UI (i18n)**: Chinese / English / Japanese, selectable in user settings (or auto-follow the browser language via Accept-Language; English is the fallback), covering all user and admin pages, 12-hour time formats (AM/PM) and error messages
-- **Modern SPA frontend**: Vue 3 + TypeScript + Tailwind CSS 4, light/dark modes and four color themes, talking to a Gin JSON API; the Vite build is embedded into the single Go binary
-- **Web mail**: folder data-driven (Web and IMAP share the same MailboxService — whatever IMAP LIST returns is what the UI shows), system folders (Inbox / Sent / Drafts / Trash) plus custom folder management, delete moves to Trash (with restore / permanent delete / empty Trash), unread badges and search filters, select-all / batch delete, sender avatars, rich text editing (Quill 2), attachment upload/download
+- **Modern SPA frontend**: Vue 3 + TypeScript + Tailwind CSS 4, responsive desktop/mobile layouts, light/dark modes, four color themes and refreshed logo/branding, talking to a Gin JSON API; the Vite build is embedded into the single Go binary
+- **Web mail**: folder data-driven (Web and IMAP share the same MailboxService — whatever IMAP LIST returns is what the UI shows), system folders (Inbox / Sent / Drafts / Junk / Trash) plus custom folders (create / rename / delete), move messages between folders, mark as junk / not junk, delete moves to Trash (with restore / permanent delete / empty Trash), unread badges and search filters, select-all / batch delete, sender avatars, recipient autocomplete (history and local users), rich text editing (Quill 2), attachment upload/download and image lightbox preview
 - **Mail forwarding rules**: each user can configure multiple rules in Settings, matching subjects by keyword (case-insensitive contains; empty = all) and forwarding to multiple addresses; local addresses are delivered directly while external addresses go through the outbound queue, preserving the original sender with `Resent-From`, plus loop markers and quota accounting
 - **Auto-reply**: each user can configure multiple auto-reply rules in Settings, matched by subject keyword and validity period (permanent or a date range), with HTML rich text; expired rules are marked "Rule expired" and no longer trigger, replies carry loop-prevention markers, external addresses use the outbound queue and local addresses are delivered directly
 - **Auto-classification**: each user can configure multiple classification rules in Settings; incoming mail is delivered directly to a chosen custom folder when it matches either sender addresses (multiple, exact From match) or a subject keyword. Rules can be reordered for priority, and are kept in sync when folders are renamed or deleted
@@ -32,11 +32,15 @@ Web frontend layout: top navigation + left folder sidebar + mail list (three-col
 |-------|-----------|
 | ![Inbox](docs/screenshots/inbox.png) | ![Mail view](docs/screenshots/view.png) |
 
-| Compose | Settings | Login |
-|---------|----------|-------|
-| ![Compose](docs/screenshots/compose.png) | ![Settings](docs/screenshots/settings.png) | ![Login](docs/screenshots/login.png) |
+| Compose | Settings |
+|---------|----------|
+| ![Compose](docs/screenshots/compose.png) | ![Settings](docs/screenshots/settings.png) |
 
-> Screenshots are rendered with demo data; the actual UI may differ from your deployment.
+| Login | Admin console |
+|-------|---------------|
+| ![Login](docs/screenshots/login.png) | ![Admin console](docs/screenshots/admin.png) |
+
+> Screenshots use demo data and the default emerald theme (dark mode and four color themes are available). Mobile screenshots are in [`docs/screenshots/mobile`](docs/screenshots/mobile); the actual UI may differ from your deployment.
 
 ## Quick Start
 
@@ -577,7 +581,7 @@ The mail service requires the following DNS records (the admin console → DNS h
 | Language | Go 1.25+ |
 | Web framework | Gin (JSON API + SPA hosting) |
 | Frontend | Vue 3 + TypeScript + Vite |
-| UI / styling | Tailwind CSS 4, theme tokens, light/dark modes |
+| UI / styling | Tailwind CSS 4, theme tokens, responsive breakpoints, light/dark modes, four color themes |
 | State / routing / i18n | Pinia + Vue Router + vue-i18n |
 | Frontend delivery | Vite build embedded via go:embed |
 | ORM | GORM |

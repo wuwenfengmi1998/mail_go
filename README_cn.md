@@ -3,7 +3,7 @@
 > [English](README.md) | 中文
 
 Go 语言编写的轻量级邮件系统，集成 SMTP / IMAP / POP3 协议服务和 Web 管理界面。
-Web 前端的布局：顶部导航 + 左侧文件夹栏 + 邮件列表三栏设计。
+Web 前端采用响应式布局：桌面端为顶部导航 + 左侧文件夹栏 + 邮件列表三栏设计，移动端使用底部标签栏导航。
 
 ## 功能特性
 
@@ -11,8 +11,8 @@ Web 前端的布局：顶部导航 + 左侧文件夹栏 + 邮件列表三栏设�
 - **入站发件人认证**：对匿名入站邮件执行 SPF / DKIM / DMARC 校验，结果写入 `Authentication-Results` 头并在 Web 邮件详情中展示；默认只标记不拒收，避免误伤转发邮件，可用 `[smtp] inbound_auth = "off"` 关闭
 - **外部投递**：认证用户可向外部邮箱（Gmail/Outlook 等）发送邮件，内置外发队列、**并发 worker 池投递**（默认 4 线程 + 每收件域并发上限 2）、MX 直投、STARTTLS、指数退避重试、退信通知与 DKIM 签名
 - **多语言界面（i18n）**：中文 / 英文 / 日文，在「设置」页可选择界面语言（或自动跟随浏览器 Accept-Language，英语兜底），覆盖全部用户页与管理后台、12 小时制时间与错误提示
-- **现代化 SPA 前端**：Vue 3 + TypeScript + Tailwind CSS 4，支持亮/暗色与四套主题色，通过 Gin JSON API 与后端交互；Vite 构建产物内嵌进单个 Go 二进制
-- **Web 邮箱**：文件夹数据驱动（Web 与 IMAP 共享 MailboxService，IMAP LIST 返回什么界面就显示什么），系统文件夹（收件箱 / 已发送 / 草稿箱 / 垃圾箱）与自定义文件夹管理、删除邮件移入垃圾箱（支持恢复 / 彻底删除 / 清空）、未读角标与搜索过滤、全选 / 批量删除、发件人头像、富文本编辑（Quill 2）、附件上传/下载
+- **现代化 SPA 前端**：Vue 3 + TypeScript + Tailwind CSS 4，桌面端与移动端响应式布局，支持亮/暗色、四套主题色与全新的 Logo / 品牌视觉，通过 Gin JSON API 与后端交互；Vite 构建产物内嵌进单个 Go 二进制
+- **Web 邮箱**：文件夹数据驱动（Web 与 IMAP 共享 MailboxService，IMAP LIST 返回什么界面就显示什么），系统文件夹（收件箱 / 已发送 / 草稿箱 / 垃圾邮件 / 已删除）与自定义文件夹（新建 / 重命名 / 删除）、邮件移动、标记垃圾邮件 / 不是垃圾邮件、删除邮件移入已删除（支持恢复 / 彻底删除 / 清空）、未读角标与搜索过滤、全选 / 批量删除、发件人头像、收件人自动补全（历史收件人与站内用户）、富文本编辑（Quill 2）、附件上传/下载与图片灯箱预览
 - **邮件转发规则**：每个用户可在「设置」页配置多条转发规则，按标题关键字（留空=全部、忽略大小写包含匹配）转发到多个地址；支持本站地址直接投递与外部地址走外发队列，保留原发件人并增加 `Resent-From`，带防循环标记与配额核算
 - **自动回复**：每个用户可在「设置」页配置多条自动回复规则，按标题关键字与有效期（永久或日期段）匹配，支持 HTML 富文本；过期规则会标注「规则已过期」且不再触发，回复带防循环标记，外部地址走外发队列、本站地址直接投递
 - **自动分类**：每个用户可在「设置」页配置多条分类规则，可按发件地址（支持多个地址、精确匹配 From）或标题关键字匹配，把新邮件直接投递到指定自建文件夹；规则可上下调整优先级，文件夹重命名/删除时规则自动同步
@@ -32,11 +32,15 @@ Web 前端的布局：顶部导航 + 左侧文件夹栏 + 邮件列表三栏设�
 |--------|----------|
 | ![收件箱](docs/screenshots/inbox.png) | ![邮件阅读](docs/screenshots/view.png) |
 
-| 写信 | 设置 | 登录 |
-|------|------|------|
-| ![写信](docs/screenshots/compose.png) | ![设置](docs/screenshots/settings.png) | ![登录](docs/screenshots/login.png) |
+| 写信 | 设置 |
+|------|------|
+| ![写信](docs/screenshots/compose.png) | ![设置](docs/screenshots/settings.png) |
 
-> 截图使用演示数据渲染，实际界面以部署为准。
+| 登录 | 管理后台 |
+|------|----------|
+| ![登录](docs/screenshots/login.png) | ![管理后台](docs/screenshots/admin.png) |
+
+> 截图使用演示数据与默认翡翠绿主题渲染（界面还支持暗色模式与四套主题色）；移动端截图见 [`docs/screenshots/mobile`](docs/screenshots/mobile)，实际界面以部署为准。
 
 ## 快速开始
 
@@ -269,7 +273,7 @@ server {
 > chown mailgo:mailgo /run/mail_go
 > ```
 
-### 3. 启用 TLS 加密
+### 4. 启用 TLS 加密
 
 为 SMTP/IMAP/POP3 启用 TLS（三个协议共享同一证书，或分别配置）：
 
@@ -322,7 +326,7 @@ sudo ./install.sh setup-caddy-cert /path/to/caddy/data   # 或手动指定数据
 data_dir = "/var/lib/caddy/.local/share/caddy"
 ```
 
-### 4. 启用 OAuth2 登录（Google 示例）
+### 5. 启用 OAuth2 登录（Google 示例）
 
 ```toml
 [auth]
@@ -335,7 +339,7 @@ oauth2_redirect_url = "https://mail.example.com/auth/oauth2/callback"
 
 > 需要在 [Google Cloud Console](https://console.cloud.google.com/) 创建 OAuth 2.0 客户端，授权回调地址填 `https://你的域名/auth/oauth2/callback`。
 
-### 5. 启用 LDAP 认证
+### 6. 启用 LDAP 认证
 
 ```toml
 [auth]
@@ -348,7 +352,7 @@ ldap_search_filter = "(uid=%s)"
 ldap_use_tls = true
 ```
 
-### 6. 对外发送邮件（外部投递）
+### 7. 对外发送邮件（外部投递）
 
 认证用户（Web 邮箱 / SMTP 提交）可以向外部邮箱地址发送邮件。系统通过
 收件人域名的 MX 记录直投，自动处理 STARTTLS、指数退避重试，并为外发
@@ -386,7 +390,7 @@ max_per_day = 500             # 设为 0 可完全禁用外部投递
 > 然后设置 `ip_family = "ipv6"` 并把 `source_ip` 绑定到该静态地址
 > （避免内核使用轮换的临时隐私地址）。
 
-### 7. 通过智能主机（smarthost）中继外发
+### 8. 通过智能主机（smarthost）中继外发
 
 服务器 IP 属于家庭宽带/动态 IP 段时，常被 Spamhaus PBL 等策略列表收录，
 Microsoft（Outlook/Hotmail）等收件方会直接拒收。此时建议把外发邮件交给
@@ -404,7 +408,7 @@ relay_starttls = true
 
 中继使用 AUTH PLAIN 认证；本地收件人仍走本地投递，不受影响。
 
-### 8. 指定初始管理员密码
+### 9. 指定初始管理员密码
 
 首次启动创建管理员账户时，初始密码默认随机生成并仅在启动日志中打印一次；
 如需预先指定（例如部署脚本），可设置环境变量 `MAILGO_ADMIN_PASSWORD`：
@@ -567,7 +571,7 @@ sudo journalctl -u mailgo -f
 | 语言 | Go 1.25+ |
 | Web 框架 | Gin（JSON API + SPA 托管） |
 | 前端 | Vue 3 + TypeScript + Vite |
-| UI / 样式 | Tailwind CSS 4、主题 token、亮/暗色模式 |
+| UI / 样式 | Tailwind CSS 4、主题 token、响应式断点、亮/暗色模式、四套主题色 |
 | 状态 / 路由 / 多语言 | Pinia + Vue Router + vue-i18n |
 | 前端交付 | Vite 构建产物经 go:embed 内嵌 |
 | ORM | GORM |
