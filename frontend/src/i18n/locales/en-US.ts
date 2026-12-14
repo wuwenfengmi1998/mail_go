@@ -202,6 +202,9 @@ export default {
       authNone: 'None',
       authTemperror: 'Temp error',
       authPermerror: 'Perm error',
+      historyTitle: 'Previous messages',
+      historyExpand: 'Show',
+      historyCollapse: 'Hide',
     },
     compose: {
       title: 'Compose',
@@ -222,7 +225,8 @@ export default {
       remove: 'Remove',
       sendSuccess: 'Message sent',
       replyingTo: 'Replying to: {name}',
-      replyAttribution: 'On {date}, {sender} wrote:',
+      replyFrom: 'From',
+      replyDate: 'Date',
     },
     settings: {
       title: 'Settings',

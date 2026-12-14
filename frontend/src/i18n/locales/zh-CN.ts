@@ -202,6 +202,9 @@ export default {
       authNone: '无记录',
       authTemperror: '临时失败',
       authPermerror: '永久失败',
+      historyTitle: '历史邮件',
+      historyExpand: '展开',
+      historyCollapse: '收起',
     },
     compose: {
       title: '写信',
@@ -222,7 +225,8 @@ export default {
       remove: '移除',
       sendSuccess: '邮件已发送',
       replyingTo: '正在回复：{name}',
-      replyAttribution: '在 {date}，{sender} 写道：',
+      replyFrom: '发件人',
+      replyDate: '时间',
     },
     settings: {
       title: '设置',

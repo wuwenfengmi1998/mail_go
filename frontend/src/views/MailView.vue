@@ -9,10 +9,16 @@ import ConfirmDialog from '@/components/common/ConfirmDialog.vue'
 import UserAvatar from '@/components/common/UserAvatar.vue'
 import MailLayout from '@/components/layout/MailLayout.vue'
 import MailAttachments from '@/components/mail/MailAttachments.vue'
+import MailHistoryCard from '@/components/mail/MailHistoryCard.vue'
 import { useFoldersStore } from '@/stores/folders'
 import { useSiteStore } from '@/stores/site'
 import { folderLabel, formatDateTime } from '@/utils/format'
 import { emailSrcdoc } from '@/utils/mailHtml'
+import {
+  parseQuotedHtml,
+  parseQuotedText,
+  type QuoteMeta,
+} from '@/utils/mailQuote'
 
 const { t, locale } = useI18n()
 const route = useRoute()
@@ -26,8 +32,69 @@ const error = ref('')
 const busy = ref(false)
 const frame = ref<HTMLIFrameElement | null>(null)
 
+interface DisplayBody {
+  mode: 'html' | 'text'
+  html: string
+  text: string
+  historyHtml: string
+  historyText: string
+  meta: QuoteMeta
+  hasHistory: boolean
+}
+
+const displayBody = computed<DisplayBody | null>(() => {
+  const msg = message.value
+  if (!msg) {
+    return null
+  }
+  if (msg.html_body) {
+    const parsed = parseQuotedHtml(msg.html_body)
+    if (parsed.hasQuote) {
+      return {
+        mode: 'html',
+        html: parsed.bodyHtml,
+        text: '',
+        historyHtml: parsed.quotedHtml,
+        historyText: '',
+        meta: parsed.meta,
+        hasHistory: true,
+      }
+    }
+    return {
+      mode: 'html',
+      html: msg.html_body,
+      text: '',
+      historyHtml: '',
+      historyText: '',
+      meta: {},
+      hasHistory: false,
+    }
+  }
+  const parsed = parseQuotedText(msg.text_body || '')
+  if (parsed.hasQuote && parsed.body.trim()) {
+    return {
+      mode: 'text',
+      html: '',
+      text: parsed.body,
+      historyHtml: '',
+      historyText: parsed.quoted,
+      meta: parsed.meta,
+      hasHistory: true,
+    }
+  }
+  return {
+    mode: 'text',
+    html: '',
+    text: msg.text_body || '',
+    historyHtml: '',
+    historyText: '',
+    meta: {},
+    hasHistory: false,
+  }
+})
+
 const frameHtml = computed(() =>
-  message.value?.html_body ? emailSrcdoc(message.value.html_body) : '',
+  displayBody.value?.mode === 'html' ? emailSrcdoc(displayBody.value.html) : '',
 )
 
 interface DialogState {
@@ -207,17 +274,32 @@ function resizeFrame() {
         />
 
         <div class="px-5 py-5 sm:px-7">
-          <div v-if="message.html_body" class="overflow-hidden rounded-xl border border-line">
-            <iframe
-              ref="frame"
-              class="w-full bg-white"
-              :srcdoc="frameHtml"
-              sandbox="allow-same-origin allow-popups allow-popups-to-escape-sandbox"
-              referrerpolicy="no-referrer"
-              @load="resizeFrame"
+          <template v-if="displayBody">
+            <div
+              v-if="displayBody.mode === 'html' && displayBody.html.trim()"
+              class="overflow-hidden rounded-xl border border-line"
+            >
+              <iframe
+                ref="frame"
+                class="w-full bg-white"
+                :srcdoc="frameHtml"
+                sandbox="allow-same-origin allow-popups allow-popups-to-escape-sandbox"
+                referrerpolicy="no-referrer"
+                @load="resizeFrame"
+              />
+            </div>
+            <pre
+              v-else-if="displayBody.mode === 'text'"
+              class="whitespace-pre-wrap font-sans text-sm leading-7"
+            >{{ displayBody.text }}</pre>
+            <MailHistoryCard
+              v-if="displayBody.hasHistory"
+              class="mt-4"
+              :meta="displayBody.meta"
+              :html="displayBody.historyHtml"
+              :text="displayBody.historyText"
             />
-          </div>
-          <pre v-else class="whitespace-pre-wrap font-sans text-sm leading-7">{{ message.text_body }}</pre>
+          </template>
         </div>
       </template>
     </section>

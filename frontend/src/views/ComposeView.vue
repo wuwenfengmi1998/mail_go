@@ -74,43 +74,6 @@ function formatReplySubject(value: string): string {
   return `Re: ${trimmed}`
 }
 
-function htmlToPlainText(html: string): string {
-  if (!html) {
-    return ''
-  }
-  try {
-    const doc = new DOMParser().parseFromString(html, 'text/html')
-    doc.querySelectorAll('script, style').forEach((node) => node.remove())
-    return (doc.body.textContent ?? '').replace(/\r\n/g, '\n').trim()
-  } catch {
-    return ''
-  }
-}
-
-function buildQuoteText(original: MessageDetail): string {
-  const originalText =
-    original.text_body?.trim() || htmlToPlainText(original.html_body)
-  if (!originalText) {
-    return ''
-  }
-  const sender =
-    original.from_name && original.from_name !== original.from_email
-      ? `${original.from_name} <${original.from_email}>`
-      : original.from_email
-  const date = formatDateTime(
-    original.date,
-    locale.value,
-    site.site.timezone,
-    false,
-  )
-  const attribution = t('mail.compose.replyAttribution', { sender, date })
-  const quoted = originalText
-    .split(/\r?\n/)
-    .map((line) => `> ${line}`)
-    .join('\n')
-  return `${attribution}\n${quoted}`
-}
-
 async function loadReply(id: number) {
   try {
     const original = await getMessage(id)
@@ -122,19 +85,7 @@ async function loadReply(id: number) {
     }
     to.value = recipient
     subject.value = formatReplySubject(original.subject || '')
-    const quote = buildQuoteText(original)
-    if (quill) {
-      if (quote) {
-        const ops: Array<{ insert: string; attributes?: { blockquote: boolean } }> = [
-          { insert: '\n' },
-        ]
-        for (const line of quote.split('\n')) {
-          ops.push({ insert: `${line}\n`, attributes: { blockquote: true } })
-        }
-        quill.setContents(ops)
-      }
-      quill.setSelection(0, 0)
-    }
+    quill?.setSelection(0, 0)
   } catch (err) {
     error.value = err instanceof Error ? err.message : t('common.network')
   }
@@ -235,12 +186,34 @@ function fileSize(size: number): string {
         <span class="ml-auto text-xs text-content-3">{{ t('mail.compose.title') }}</span>
       </header>
 
-      <p
+      <section
         v-if="replyTarget"
-        class="border-b border-line bg-page/40 px-4 py-2 text-xs text-content-3 sm:px-5"
+        class="border-b border-line bg-page/30 px-4 py-3 sm:px-5"
       >
-        {{ t('mail.compose.replyingTo', { name: replyTarget.from_name || replyTarget.from_email }) }}
-      </p>
+        <div class="rounded-xl border border-line bg-surface px-3 py-2.5 text-xs">
+          <p class="font-medium text-content-1">
+            {{ t('mail.compose.replyingTo', { name: replyTarget.from_name || replyTarget.from_email }) }}
+          </p>
+          <dl class="mt-2 grid gap-1 sm:grid-cols-[5.5rem_1fr]">
+            <dt class="text-content-3">{{ t('mail.compose.replyFrom') }}</dt>
+            <dd class="min-w-0 truncate text-content-2">
+              {{ replyTarget.from_addr || replyTarget.from_email }}
+            </dd>
+            <dt class="text-content-3">{{ t('mail.compose.to') }}</dt>
+            <dd class="min-w-0 truncate text-content-2">
+              {{ replyTarget.to_addr || t('common.none') }}
+            </dd>
+            <dt class="text-content-3">{{ t('mail.compose.replyDate') }}</dt>
+            <dd class="min-w-0 truncate text-content-2">
+              {{ formatDateTime(replyTarget.date, locale, site.site.timezone, false) }}
+            </dd>
+            <dt class="text-content-3">{{ t('mail.compose.subject') }}</dt>
+            <dd class="min-w-0 truncate text-content-2">
+              {{ replyTarget.subject || t('mail.list.noSubject') }}
+            </dd>
+          </dl>
+        </div>
+      </section>
 
       <p v-if="error" class="m-3 rounded-lg bg-red-500/10 px-3 py-2 text-xs text-red-500 dark:text-red-400">
         {{ error }}

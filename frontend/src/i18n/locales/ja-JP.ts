@@ -202,6 +202,9 @@ export default {
       authNone: '記録なし',
       authTemperror: '一時エラー',
       authPermerror: '恒久エラー',
+      historyTitle: '過去のメール',
+      historyExpand: '表示',
+      historyCollapse: '非表示',
     },
     compose: {
       title: '新規作成',
@@ -222,7 +225,8 @@ export default {
       remove: '削除',
       sendSuccess: 'メールを送信しました',
       replyingTo: '返信中：{name}',
-      replyAttribution: '{date}、{sender} のメッセージ：',
+      replyFrom: '差出人',
+      replyDate: '日時',
     },
     settings: {
       title: '設定',
