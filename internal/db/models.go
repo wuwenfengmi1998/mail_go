@@ -55,10 +55,10 @@ func (Domain) TableName() string {
 // Message represents an email message in the system.
 type Message struct {
 	ID        uint   `gorm:"primaryKey" json:"id"`
-	UserID    uint   `gorm:"index;not null" json:"user_id"`
+	UserID    uint   `gorm:"index;index:idx_messages_user_folder_date,priority:1;not null" json:"user_id"`
 	User      User   `gorm:"foreignKey:UserID" json:"user"`
 	MessageID string `gorm:"size:255;index" json:"message_id"`
-	Folder    string `gorm:"size:64;default:INBOX;index" json:"folder"`
+	Folder    string `gorm:"size:64;default:INBOX;index;index:idx_messages_user_folder_date,priority:2" json:"folder"`
 	FromAddr  string `gorm:"size:512;not null" json:"from_addr"`
 	ToAddr    string `gorm:"size:2048;not null" json:"to_addr"`
 	CcAddr    string `gorm:"size:2048" json:"cc_addr"`
@@ -82,7 +82,7 @@ type Message struct {
 	// （imapMailbox.deleted map），重选文件夹/重连即丢失，导致客户端
 	// COPY→Trash 后 EXPUNGE 删不掉原邮件（垃圾桶只有副本）。
 	IsDeleted bool      `gorm:"default:false;index" json:"is_deleted"`
-	Date      time.Time `json:"date"`
+	Date      time.Time `gorm:"index:idx_messages_user_folder_date,priority:3" json:"date"`
 	CreatedAt time.Time `json:"created_at"`
 }
 

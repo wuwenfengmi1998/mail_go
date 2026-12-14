@@ -1,5 +1,5 @@
 <script setup lang="ts">
-import { onMounted, onUnmounted, ref, watch } from 'vue'
+import { computed, onMounted, onUnmounted, ref, watch } from 'vue'
 import { useI18n } from 'vue-i18n'
 import { RouterLink, useRoute, useRouter } from 'vue-router'
 import BrandLogo from '@/components/common/BrandLogo.vue'
@@ -19,28 +19,30 @@ const keyword = ref('')
 const menuOpen = ref(false)
 const menuRef = ref<HTMLElement | null>(null)
 
-const showSearch = () => route.name === 'folder'
+const showSearch = computed(() =>
+  ['folder', 'mail', 'search'].includes(String(route.name)),
+)
 
 watch(
-  () => route.query.q,
-  (value) => {
-    keyword.value = typeof value === 'string' ? value : ''
+  () => [route.name, route.query.q] as const,
+  ([name, value]) => {
+    keyword.value =
+      name === 'search' && typeof value === 'string' ? value : ''
   },
   { immediate: true },
 )
 
-function onSearchInput() {
-  if (!showSearch()) {
+function submitSearch() {
+  const value = keyword.value.trim()
+  if (!value) {
     return
   }
-  const value = keyword.value.trim()
-  const query = { ...route.query }
-  if (value) {
-    query.q = value
+  const location = { name: 'search' as const, query: { q: value } }
+  if (route.name === 'search') {
+    void router.replace(location)
   } else {
-    delete query.q
+    void router.push(location)
   }
-  void router.replace({ query })
 }
 
 function onDocumentClick(event: MouseEvent) {
@@ -62,7 +64,7 @@ function logout() {
 
 <template>
   <header class="sticky top-0 z-50 border-b border-line bg-surface/95 backdrop-blur">
-    <div class="mx-auto flex h-14 max-w-[1600px] items-center gap-4 px-4">
+    <div class="mx-auto flex h-14 max-w-[1600px] items-center gap-2 px-3 sm:gap-4 sm:px-4">
       <RouterLink
         :to="{ name: 'folder', params: { name: 'INBOX' } }"
         class="flex shrink-0 items-center gap-2 text-lg font-bold text-accent"
@@ -72,32 +74,41 @@ function logout() {
         >
           <BrandLogo />
         </span>
-        <span>{{ site.site.name }}</span>
+        <span class="hidden sm:inline">{{ site.site.name }}</span>
         <em class="hidden text-xs font-normal text-content-3 not-italic sm:inline">
           {{ t('app.mail') }}
         </em>
       </RouterLink>
 
-      <div v-if="showSearch()" class="hidden min-w-0 flex-1 justify-center sm:flex">
+      <form
+        v-if="showSearch"
+        class="flex min-w-0 flex-1 justify-center"
+        role="search"
+        @submit.prevent="submitSearch"
+      >
         <div
-          class="flex h-9 w-full max-w-md items-center overflow-hidden rounded-full border border-line bg-page"
+          class="flex h-9 w-full max-w-md items-center overflow-hidden rounded-full border border-line bg-page transition-colors focus-within:border-primary"
         >
-          <span class="pl-3 text-content-3">
+          <button
+            type="submit"
+            class="grid h-full w-9 shrink-0 place-items-center text-content-3 transition-colors hover:text-primary"
+            :aria-label="t('common.search')"
+          >
             <svg class="h-4 w-4" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round">
               <circle cx="11" cy="11" r="7" />
               <path d="m20 20-3.5-3.5" />
             </svg>
-          </span>
+          </button>
           <input
             v-model="keyword"
             type="search"
             autocomplete="off"
+            enterkeyhint="search"
             :placeholder="t('header.searchPlaceholder')"
-            class="h-full w-full bg-transparent px-3 text-sm outline-none placeholder:text-content-3"
-            @input="onSearchInput"
+            class="h-full w-full min-w-0 bg-transparent pr-3 text-sm outline-none placeholder:text-content-3"
           />
         </div>
-      </div>
+      </form>
 
       <div class="ml-auto flex items-center gap-3">
         <RouterLink

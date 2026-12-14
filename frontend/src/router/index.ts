@@ -29,6 +29,12 @@ const router = createRouter({
       meta: { blank: true },
     },
     {
+      path: '/search',
+      name: 'search',
+      component: () => import('@/views/SearchView.vue'),
+      meta: { requiresAuth: true },
+    },
+    {
       path: '/folder/:name',
       name: 'folder',
       component: () => import('@/views/FolderView.vue'),

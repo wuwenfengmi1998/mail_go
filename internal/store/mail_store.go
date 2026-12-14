@@ -2,7 +2,9 @@ package store
 
 import (
 	"errors"
+	"strings"
 	"time"
+	"unicode"
 
 	"mail_go/internal/db"
 
@@ -29,6 +31,9 @@ type MailStore interface {
 	// SearchInboxSenders 按地址关键字查询当前用户 INBOX 中的邮件，
 	// 用于把曾经来信的发件人加入收件人补全建议。
 	SearchInboxSenders(userID uint, query string, limit int) ([]db.Message, error)
+	// SearchMessages 对当前用户的邮件执行服务端搜索：匹配主题、收发件人、
+	// 正文与附件文件名；Folder 非空时限定该文件夹，否则默认排除 Trash/Junk。
+	SearchMessages(userID uint, opts MessageSearchOptions) ([]db.Message, int64, error)
 	CountByUserAndFolder(userID uint, folder string) (int64, error)
 	MaxIDByUserAndFolder(userID uint, folder string) (uint, error)
 	MarkRead(id uint) error
@@ -232,6 +237,130 @@ func (s *mailStoreGorm) SearchInboxSenders(userID uint, query string, limit int)
 		return nil, err
 	}
 	return messages, nil
+}
+
+// MessageSearchOptions 是服务端邮件搜索的查询条件。
+type MessageSearchOptions struct {
+	Query string
+	// Folder 为空表示跨文件夹搜索；非空时只搜索该文件夹（可为 Trash/Junk）。
+	Folder string
+	// IncludeTrashJunk 仅在跨文件夹搜索时生效：true 时也搜索 Trash 与 Junk。
+	IncludeTrashJunk bool
+	Page             int
+	Size             int
+}
+
+const maxSearchTerms = 8
+
+// ParseSearchQuery 把搜索词拆分为关键词列表：
+//   - 空白分隔，双引号（含中文弯引号）内保留空格作为短语
+//   - 去除空词，按大小写不敏感去重
+//   - 最多保留 maxSearchTerms 个关键词，避免生成过长的 SQL 条件
+func ParseSearchQuery(query string) []string {
+	var (
+		terms   []string
+		buf     strings.Builder
+		seen    = make(map[string]bool)
+		inQuote bool
+		flush   = func() {
+			term := strings.TrimSpace(buf.String())
+			buf.Reset()
+			if term == "" || len(terms) >= maxSearchTerms {
+				return
+			}
+			key := strings.ToLower(term)
+			if seen[key] {
+				return
+			}
+			seen[key] = true
+			terms = append(terms, term)
+		}
+	)
+	for _, r := range query {
+		switch {
+		case r == '"' || r == '“' || r == '”':
+			if inQuote {
+				flush()
+				inQuote = false
+			} else {
+				inQuote = true
+			}
+		case unicode.IsSpace(r) && !inQuote:
+			flush()
+		default:
+			buf.WriteRune(r)
+		}
+	}
+	flush()
+	return terms
+}
+
+// escapeLikePattern 转义 LIKE 模式中的通配符与转义符（使用 ! 作为 ESCAPE）。
+func escapeLikePattern(value string) string {
+	return strings.NewReplacer("!", "!!", "%", "!%", "_", "!_").Replace(value)
+}
+
+// SearchMessages 实现服务端邮件搜索。多个关键词之间为 AND，同一关键词在
+// 主题、收发件人、纯文本/HTML 正文与附件文件名之间为 OR。
+// 使用 LIKE 兼容 SQLite 与 MySQL，并支持中文连续子串与 1-2 字短词。
+func (s *mailStoreGorm) SearchMessages(userID uint, opts MessageSearchOptions) ([]db.Message, int64, error) {
+	terms := ParseSearchQuery(opts.Query)
+	if len(terms) == 0 {
+		return []db.Message{}, 0, nil
+	}
+	page, size := opts.Page, opts.Size
+	if page < 1 {
+		page = 1
+	}
+	if size < 1 {
+		size = 20
+	}
+	if size > 200 {
+		size = 200
+	}
+
+	build := func() *gorm.DB {
+		q := s.db.Model(&db.Message{}).Where("messages.user_id = ?", userID)
+		if opts.Folder != "" {
+			q = q.Where("messages.folder = ?", opts.Folder)
+		} else if !opts.IncludeTrashJunk {
+			q = q.Where("messages.folder NOT IN ?", []string{"Trash", "Junk"})
+		}
+		const cond = "(messages.subject LIKE ? ESCAPE '!'" +
+			" OR messages.from_addr LIKE ? ESCAPE '!'" +
+			" OR messages.to_addr LIKE ? ESCAPE '!'" +
+			" OR messages.cc_addr LIKE ? ESCAPE '!'" +
+			" OR messages.text_body LIKE ? ESCAPE '!'" +
+			" OR messages.html_body LIKE ? ESCAPE '!'" +
+			" OR EXISTS (SELECT 1 FROM attachments WHERE attachments.message_id = messages.id AND attachments.file_name LIKE ? ESCAPE '!'))"
+		for _, term := range terms {
+			like := "%" + escapeLikePattern(term) + "%"
+			q = q.Where(cond, like, like, like, like, like, like, like)
+		}
+		return q
+	}
+
+	var total int64
+	if err := build().Count(&total).Error; err != nil {
+		return nil, 0, err
+	}
+
+	var messages []db.Message
+	offset := (page - 1) * size
+	// 搜索列表只取摘要/片段所需字段，不加载 raw_data 大字段。
+	err := build().
+		Select("messages.id, messages.user_id, messages.message_id, messages.folder," +
+			" messages.from_addr, messages.to_addr, messages.cc_addr, messages.subject," +
+			" messages.text_body, messages.html_body, messages.auth_spf, messages.auth_dkim," +
+			" messages.auth_dmarc, messages.auth_detail, messages.is_read, messages.is_flagged," +
+			" messages.is_deleted, messages.date, messages.created_at").
+		Order("messages.date DESC, messages.id DESC").
+		Offset(offset).Limit(size).
+		Find(&messages).Error
+	if err != nil {
+		return nil, 0, err
+	}
+	return messages, total, nil
 }
 
 // normalizeRecipientSearchLimit 限制补全候选邮件数，避免一次拉取过多记录。

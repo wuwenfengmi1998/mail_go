@@ -44,6 +44,31 @@ export function getMessages(
   )
 }
 
+export interface SearchMessagesParams {
+  q: string
+  folder?: string
+  includeTrashJunk?: boolean
+  page?: number
+  pageSize?: number
+}
+
+export function searchMessages(
+  options: SearchMessagesParams,
+): Promise<Paginated<MessageSummary>> {
+  const params = new URLSearchParams({
+    q: options.q,
+    page: String(options.page ?? 1),
+    page_size: String(options.pageSize ?? 20),
+  })
+  if (options.folder) {
+    params.set('folder', options.folder)
+  }
+  if (options.includeTrashJunk) {
+    params.set('include_trash_junk', '1')
+  }
+  return request<Paginated<MessageSummary>>(`/search/messages?${params.toString()}`)
+}
+
 export function getMessage(id: number): Promise<MessageDetail> {
   return request<MessageDetail>(`/messages/${id}`)
 }

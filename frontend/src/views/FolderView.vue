@@ -1,11 +1,19 @@
 <script setup lang="ts">
 import { computed, onUnmounted, ref, watch } from 'vue'
 import { useI18n } from 'vue-i18n'
-import { useRoute, useRouter } from 'vue-router'
-import { deleteMessage, emptyFolder, getMessages, moveMessages, restoreMessage } from '@/api/mail'
+import { RouterLink, useRoute, useRouter } from 'vue-router'
+import {
+  deleteMessage,
+  emptyFolder,
+  getMessages,
+  moveMessages,
+  restoreMessage,
+  searchMessages,
+} from '@/api/mail'
 import type { MessageSummary } from '@/api/types'
 import ConfirmDialog from '@/components/common/ConfirmDialog.vue'
 import EmptyState from '@/components/common/EmptyState.vue'
+import HighlightText from '@/components/common/HighlightText.vue'
 import PaginationBar from '@/components/common/PaginationBar.vue'
 import UserAvatar from '@/components/common/UserAvatar.vue'
 import MailLayout from '@/components/layout/MailLayout.vue'
@@ -14,6 +22,7 @@ import { useFoldersStore } from '@/stores/folders'
 import { useLiveStore } from '@/stores/live'
 import { useSiteStore } from '@/stores/site'
 import { folderLabel, formatShortDate } from '@/utils/format'
+import { parseSearchTerms } from '@/utils/highlight'
 
 const PAGE_SIZE = 20
 
@@ -29,7 +38,7 @@ const total = ref(0)
 const loading = ref(false)
 const error = ref('')
 const selected = ref(new Set<number>())
-const filterText = ref('')
+const filterInput = ref('')
 const busy = ref(false)
 
 const folderName = computed(() => String(route.params.name ?? 'INBOX'))
@@ -37,6 +46,11 @@ const page = computed(() => {
   const value = Number(route.query.page)
   return Number.isFinite(value) && value > 0 ? value : 1
 })
+const queryText = computed(() => {
+  const value = route.query.q
+  return typeof value === 'string' ? value.trim() : ''
+})
+const terms = computed(() => parseSearchTerms(queryText.value))
 const isTrash = computed(() => folderName.value.toLowerCase() === 'trash')
 const isJunk = computed(() => folderName.value.toLowerCase() === 'junk')
 const isRestorable = computed(() => isTrash.value || isJunk.value)
@@ -51,20 +65,8 @@ const moveTargets = computed(() => {
   return folders.folders.filter((folder) => folder.name.toLowerCase() !== current)
 })
 
-const filtered = computed(() => {
-  const query = filterText.value.trim().toLowerCase()
-  if (!query) {
-    return messages.value
-  }
-  return messages.value.filter((message) =>
-    `${message.from_name} ${message.from_email} ${message.to_name} ${message.subject} ${message.snippet}`
-      .toLowerCase()
-      .includes(query),
-  )
-})
-
 const allSelected = computed(
-  () => filtered.value.length > 0 && filtered.value.every((message) => selected.value.has(message.id)),
+  () => messages.value.length > 0 && messages.value.every((message) => selected.value.has(message.id)),
 )
 const selectedCount = computed(() => selected.value.size)
 
@@ -99,7 +101,15 @@ async function load(silent = false) {
     selected.value = new Set()
   }
   try {
-    const response = await getMessages(folderName.value, page.value, PAGE_SIZE)
+    const keyword = queryText.value
+    const response = keyword
+      ? await searchMessages({
+          q: keyword,
+          folder: folderName.value,
+          page: page.value,
+          pageSize: PAGE_SIZE,
+        })
+      : await getMessages(folderName.value, page.value, PAGE_SIZE)
     if (request !== loadRequest) {
       return
     }
@@ -124,24 +134,31 @@ async function load(silent = false) {
 }
 
 watch(
-  () => [folderName.value, page.value],
+  () => [folderName.value, queryText.value, page.value],
   () => {
-    filterText.value = ''
     void load()
   },
   { immediate: true },
 )
 
 watch(
-  () => route.query.q,
-  (value) => {
-    filterText.value = typeof value === 'string' ? value : ''
-    selected.value = new Set()
+  [() => route.params.name, () => route.query.q],
+  ([name, value], previous) => {
+    const previousName = previous?.[0]
+    if (previousName !== undefined && name !== previousName && filterTimer) {
+      clearTimeout(filterTimer)
+      filterTimer = undefined
+    }
+    if (filterTimer) {
+      return
+    }
+    filterInput.value = typeof value === 'string' ? value : ''
   },
   { immediate: true },
 )
 
 let liveTimer: ReturnType<typeof setTimeout> | undefined
+let filterTimer: ReturnType<typeof setTimeout> | undefined
 
 // SSE 事件到达后静默刷新当前列表；防抖合并短时间内的多条事件。
 watch(
@@ -161,18 +178,40 @@ onUnmounted(() => {
   if (liveTimer) {
     clearTimeout(liveTimer)
   }
+  if (filterTimer) {
+    clearTimeout(filterTimer)
+  }
 })
 
-function onFilterInput() {
-  selected.value = new Set()
+function applyFilter() {
+  if (filterTimer) {
+    clearTimeout(filterTimer)
+    filterTimer = undefined
+  }
+  const value = filterInput.value.trim()
+  if (value === queryText.value && route.query.page === undefined) {
+    return
+  }
   const query = { ...route.query }
-  const value = filterText.value.trim()
   if (value) {
     query.q = value
   } else {
     delete query.q
   }
+  delete query.page
+  selected.value = new Set()
   void router.replace({ query })
+}
+
+function onFilterInput() {
+  selected.value = new Set()
+  if (filterTimer) {
+    clearTimeout(filterTimer)
+  }
+  filterTimer = setTimeout(() => {
+    filterTimer = undefined
+    applyFilter()
+  }, 300)
 }
 
 function toggleSelectAll() {
@@ -180,7 +219,7 @@ function toggleSelectAll() {
     selected.value = new Set()
     return
   }
-  selected.value = new Set(filtered.value.map((message) => message.id))
+  selected.value = new Set(messages.value.map((message) => message.id))
 }
 
 function toggleSelected(id: number) {
@@ -337,13 +376,21 @@ function displayAddress(message: MessageSummary): string {
             <path d="m20 20-3.5-3.5" />
           </svg>
           <input
-            v-model="filterText"
+            v-model="filterInput"
             type="search"
-            :placeholder="t('header.searchPlaceholder')"
+            :placeholder="t('mail.search.inFolderPlaceholder', { name: title })"
             class="h-full w-full bg-transparent text-xs outline-none placeholder:text-content-3"
             @input="onFilterInput"
+            @keydown.enter.prevent="applyFilter"
           />
         </div>
+        <RouterLink
+          v-if="queryText"
+          :to="{ name: 'search', query: { q: queryText } }"
+          class="flex h-8 items-center rounded-full border border-line px-3 text-xs text-primary transition-colors hover:border-primary"
+        >
+          {{ t('mail.search.searchAll') }}
+        </RouterLink>
         <button
           type="button"
           class="flex h-8 items-center gap-1.5 rounded-full border border-line px-3 text-xs text-content-2 transition-colors hover:border-primary hover:text-primary"
@@ -401,7 +448,11 @@ function displayAddress(message: MessageSummary): string {
           {{ t('mail.list.emptyTrash') }}
         </button>
         <span class="ml-auto text-xs text-content-3">
-          {{ t('folders.count', { count: total }) }}
+          {{
+            queryText
+              ? t('mail.search.resultCount', { count: total })
+              : t('folders.count', { count: total })
+          }}
         </span>
       </div>
 
@@ -421,15 +472,15 @@ function displayAddress(message: MessageSummary): string {
       </div>
 
       <EmptyState
-        v-else-if="!filtered.length"
+        v-else-if="!messages.length"
         class="min-h-0 flex-1"
-        :icon="isTrash ? '🗑' : isJunk ? '🚫' : '📭'"
-        :text="t('folders.noMessages')"
+        :icon="queryText ? '🔍' : isTrash ? '🗑' : isJunk ? '🚫' : '📭'"
+        :text="queryText ? t('mail.search.noResults') : t('folders.noMessages')"
       />
 
       <ul v-else class="flex-1 divide-y divide-line/70">
         <li
-          v-for="message in filtered"
+          v-for="message in messages"
           :key="message.id"
           class="group flex cursor-pointer items-center gap-3 px-4 py-3 transition-colors hover:bg-page sm:px-5"
           :class="selected.has(message.id) ? 'bg-primary/5' : ''"
@@ -454,13 +505,16 @@ function displayAddress(message: MessageSummary): string {
                 class="truncate text-sm"
                 :class="message.is_read ? 'text-content-2' : 'font-semibold text-content-1'"
               >
-                {{ displayName(message) }}
+                <HighlightText :text="displayName(message)" :terms="terms" />
               </span>
               <span
                 class="hidden truncate text-sm sm:block"
                 :class="message.is_read ? 'text-content-1' : 'font-medium text-content-1'"
               >
-                {{ message.subject || t('mail.list.noSubject') }}
+                <HighlightText
+                  :text="message.subject || t('mail.list.noSubject')"
+                  :terms="terms"
+                />
               </span>
               <span
                 v-if="message.has_html && !message.snippet"
@@ -474,10 +528,16 @@ function displayAddress(message: MessageSummary): string {
             </div>
             <div class="mt-0.5 flex items-center gap-2">
               <span class="truncate text-xs text-content-2 sm:hidden">
-                {{ message.subject || t('mail.list.noSubject') }}
+                <HighlightText
+                  :text="message.subject || t('mail.list.noSubject')"
+                  :terms="terms"
+                />
               </span>
               <span class="hidden truncate text-xs text-content-3 sm:block">
-                {{ message.snippet || (message.has_html ? t('mail.list.htmlMail') : '') }}
+                <HighlightText
+                  :text="message.snippet || (message.has_html ? t('mail.list.htmlMail') : '')"
+                  :terms="terms"
+                />
               </span>
             </div>
           </div>
