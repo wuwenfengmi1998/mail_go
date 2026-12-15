@@ -8,19 +8,23 @@ import AuthBadges from '@/components/common/AuthBadges.vue'
 import PageHeader from '@/components/common/PageHeader.vue'
 import MailAttachments from '@/components/mail/MailAttachments.vue'
 import { useSiteStore } from '@/stores/site'
+import { useThemeStore } from '@/stores/theme'
 import { folderLabel, formatDateTime } from '@/utils/format'
 import { emailSrcdoc } from '@/utils/mailHtml'
 
 const { t, locale } = useI18n()
 const route = useRoute()
 const site = useSiteStore()
+const theme = useThemeStore()
 
 const message = ref<MessageDetail | null>(null)
 const loading = ref(false)
 const error = ref('')
 
 const frameHtml = computed(() =>
-  message.value?.html_body ? emailSrcdoc(message.value.html_body) : '',
+  message.value?.html_body
+    ? emailSrcdoc(message.value.html_body, theme.effectiveMode === 'dark')
+    : '',
 )
 
 onMounted(async () => {
@@ -84,7 +88,7 @@ onMounted(async () => {
       <div class="mt-4">
         <div v-if="message.html_body" class="overflow-hidden rounded-xl border border-line">
           <iframe
-            class="w-full bg-white"
+            class="mail-frame w-full"
             style="min-height: 420px"
             :srcdoc="frameHtml"
             sandbox="allow-same-origin allow-popups allow-popups-to-escape-sandbox"

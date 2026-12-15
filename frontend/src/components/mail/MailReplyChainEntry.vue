@@ -3,6 +3,7 @@ import { computed, ref } from 'vue'
 import { useI18n } from 'vue-i18n'
 import type { MessageDetail } from '@/api/types'
 import { useSiteStore } from '@/stores/site'
+import { useThemeStore } from '@/stores/theme'
 import { formatDateTime } from '@/utils/format'
 import { emailSrcdoc } from '@/utils/mailHtml'
 import { parseQuotedHtml, parseQuotedText } from '@/utils/mailQuote'
@@ -13,6 +14,7 @@ const props = defineProps<{
 
 const { t, locale } = useI18n()
 const site = useSiteStore()
+const theme = useThemeStore()
 const open = ref(false)
 const frame = ref<HTMLIFrameElement | null>(null)
 
@@ -45,7 +47,9 @@ const preview = computed(() => {
 })
 
 const frameHtml = computed(() =>
-  preview.value.mode === 'html' ? emailSrcdoc(preview.value.html) : '',
+  preview.value.mode === 'html'
+    ? emailSrcdoc(preview.value.html, theme.effectiveMode === 'dark')
+    : '',
 )
 
 function toggle() {
@@ -94,11 +98,11 @@ function resizeFrame() {
     <div v-if="open" class="border-t border-line px-3 py-2.5">
       <div
         v-if="preview.mode === 'html'"
-        class="overflow-hidden rounded-lg border border-line bg-white"
+        class="mail-frame overflow-hidden rounded-lg border border-line"
       >
         <iframe
           ref="frame"
-          class="w-full min-h-16 bg-white"
+          class="mail-frame w-full min-h-16"
           :srcdoc="frameHtml"
           sandbox="allow-same-origin allow-popups allow-popups-to-escape-sandbox"
           referrerpolicy="no-referrer"

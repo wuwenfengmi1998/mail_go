@@ -1,6 +1,7 @@
 <script setup lang="ts">
 import { computed, ref } from 'vue'
 import { useI18n } from 'vue-i18n'
+import { useThemeStore } from '@/stores/theme'
 import type { QuoteMeta } from '@/utils/mailQuote'
 import { emailSrcdoc } from '@/utils/mailHtml'
 
@@ -18,10 +19,13 @@ const props = withDefaults(
 )
 
 const { t } = useI18n()
+const theme = useThemeStore()
 const open = ref(false)
 const frame = ref<HTMLIFrameElement | null>(null)
 
-const frameHtml = computed(() => (props.html ? emailSrcdoc(props.html) : ''))
+const frameHtml = computed(() =>
+  props.html ? emailSrcdoc(props.html, theme.effectiveMode === 'dark') : '',
+)
 const primary = computed(
   () => props.meta.from || props.meta.attribution || t('mail.view.historyTitle'),
 )
@@ -86,7 +90,7 @@ function resizeFrame() {
       <iframe
         v-if="html"
         ref="frame"
-        class="w-full rounded-lg border border-line bg-white"
+        class="mail-frame w-full rounded-lg border border-line"
         :srcdoc="frameHtml"
         sandbox="allow-same-origin allow-popups allow-popups-to-escape-sandbox"
         referrerpolicy="no-referrer"

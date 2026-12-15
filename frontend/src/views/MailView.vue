@@ -14,6 +14,7 @@ import MailReplyChainCard from '@/components/mail/MailReplyChainCard.vue'
 import { useFoldersStore } from '@/stores/folders'
 import { useMailSelectionStore } from '@/stores/mailSelection'
 import { useSiteStore } from '@/stores/site'
+import { useThemeStore } from '@/stores/theme'
 import { folderLabel, formatDateTime } from '@/utils/format'
 import { emailSrcdoc } from '@/utils/mailHtml'
 import {
@@ -26,6 +27,7 @@ const { t, locale } = useI18n()
 const route = useRoute()
 const router = useRouter()
 const site = useSiteStore()
+const theme = useThemeStore()
 const folders = useFoldersStore()
 const selection = useMailSelectionStore()
 
@@ -97,7 +99,9 @@ const displayBody = computed<DisplayBody | null>(() => {
 })
 
 const frameHtml = computed(() =>
-  displayBody.value?.mode === 'html' ? emailSrcdoc(displayBody.value.html) : '',
+  displayBody.value?.mode === 'html'
+    ? emailSrcdoc(displayBody.value.html, theme.effectiveMode === 'dark')
+    : '',
 )
 
 interface DialogState {
@@ -296,7 +300,7 @@ function resizeFrame() {
             >
               <iframe
                 ref="frame"
-                class="w-full bg-white"
+                class="mail-frame w-full"
                 :srcdoc="frameHtml"
                 sandbox="allow-same-origin allow-popups allow-popups-to-escape-sandbox"
                 referrerpolicy="no-referrer"

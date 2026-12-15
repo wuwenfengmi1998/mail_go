@@ -11,6 +11,7 @@
   --app-content-2: #61666d;
   --app-content-3: #9499a0;
   --app-on-primary: #ffffff;
+  --app-mail-paper: #ffffff;
 }
 
 :root,
@@ -51,6 +52,7 @@
   --app-primary-hover: #d4d4d8;
   --app-accent: #ffffff;
   --app-on-primary: #101112;
+  --app-mail-paper: #16181a;
 }
 
 @theme inline {
@@ -90,6 +92,12 @@
   textarea {
     font-size: 16px;
   }
+}
+
+/* 邮件正文 iframe：固定浅色 color-scheme 避免继承暗色模式，暗色靠 srcdoc 内样式反转 */
+.mail-frame {
+  color-scheme: light;
+  background-color: var(--app-mail-paper);
 }
 
 /* Quill 编辑器与主题融合 */
