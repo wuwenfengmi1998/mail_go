@@ -69,7 +69,8 @@ type SMTPConfig struct {
 	MaxMessage     int64  `toml:"max_message_bytes"`
 
 	// InboundAuth 控制入站发件人认证（SPF/DKIM/DMARC）：
-	// off 关闭；tag 校验并写入 Authentication-Results（默认，不拒收）。
+	// off 关闭；tag 校验并写入 Authentication-Results（默认）。tag 模式
+	// 外域邮件仅标记不拒收，From 域为已配置本地域时必须对齐 SPF/DKIM 通过。
 	InboundAuth string `toml:"inbound_auth"`
 	// InboundAuthTimeout 是单封邮件认证校验的 DNS 总超时（秒）。
 	InboundAuthTimeout int `toml:"inbound_auth_timeout"`

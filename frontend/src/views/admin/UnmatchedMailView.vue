@@ -35,9 +35,9 @@ onMounted(async () => {
 })
 
 function kindLabel(kind: string): string {
-  return kind === 'unknown_domain'
-    ? t('admin.unmatchedMails.kindUnknownDomain')
-    : t('admin.unmatchedMails.kindUnknownUser')
+  if (kind === 'unknown_domain') return t('admin.unmatchedMails.kindUnknownDomain')
+  if (kind === 'sender_auth_failed') return t('admin.unmatchedMails.kindSenderAuthFailed')
+  return t('admin.unmatchedMails.kindUnknownUser')
 }
 </script>
 

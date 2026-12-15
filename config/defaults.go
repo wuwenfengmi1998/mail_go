@@ -44,7 +44,8 @@ const DefaultTimezone = "Asia/Shanghai"
 
 // Inbound sender authentication defaults.
 const (
-	// DefaultInboundAuth 默认对入站邮件做 SPF/DKIM/DMARC 校验并标记。
+	// DefaultInboundAuth 默认对入站邮件做 SPF/DKIM/DMARC 校验并标记，
+	// 同时对未通过认证的本域匿名发件人拒收。
 	DefaultInboundAuth = "tag"
 	// DefaultInboundAuthTimeout 是认证校验的 DNS 总超时（秒）。
 	DefaultInboundAuthTimeout = 5

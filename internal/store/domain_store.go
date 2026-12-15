@@ -15,6 +15,8 @@ type DomainStore interface {
 	GetByName(name string) (*db.Domain, error)
 	// ExistsByNameFold 按域名大小写不敏感判断是否为已配置的本地域。
 	ExistsByNameFold(name string) (bool, error)
+	// IsLocalDomain 判断域名是否为已配置本地域本身或其子域。
+	IsLocalDomain(name string) (bool, error)
 	GetFirstTLSEnabledWithCert() (*db.Domain, error)
 	Update(domain *db.Domain) error
 	Delete(id uint) error
@@ -61,6 +63,32 @@ func (s *domainStoreGorm) ExistsByNameFold(name string) (bool, error) {
 		Where("LOWER(name) = ?", strings.ToLower(strings.TrimSpace(name))).
 		Count(&count).Error
 	return count > 0, err
+}
+
+// IsLocalDomain 判断域名是否为已配置本地域本身或其子域（忽略大小写与末尾点）。
+func (s *domainStoreGorm) IsLocalDomain(name string) (bool, error) {
+	domain := normalizeDomainName(name)
+	if domain == "" {
+		return false, nil
+	}
+	var names []string
+	if err := s.db.Model(&db.Domain{}).Pluck("name", &names).Error; err != nil {
+		return false, err
+	}
+	for _, configured := range names {
+		local := normalizeDomainName(configured)
+		if local == "" {
+			continue
+		}
+		if domain == local || strings.HasSuffix(domain, "."+local) {
+			return true, nil
+		}
+	}
+	return false, nil
+}
+
+func normalizeDomainName(name string) string {
+	return strings.ToLower(strings.TrimSuffix(strings.TrimSpace(name), "."))
 }
 
 // GetFirstTLSEnabledWithCert retrieves the first TLS-enabled domain with certificate paths.

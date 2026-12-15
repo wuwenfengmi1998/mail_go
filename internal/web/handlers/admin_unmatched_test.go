@@ -109,6 +109,27 @@ func seedUnmatchedMessage(t *testing.T, h *AdminHandler, stores *store.Stores, a
 	return msg, att
 }
 
+func TestAdminUnmatchedListFilterSenderAuthFailed(t *testing.T) {
+	h, stores, attStorage := newUnmatchedAdminTestHandler(t)
+	seeded, _ := seedUnmatchedMessage(t, h, stores, attStorage, db.UnmatchedKindSenderAuthFailed, "alice@example.com", "Spoofed", time.Now(), false, "", nil, "")
+	r := newUnmatchedAdminTestRouter(h)
+
+	w := sendJSON(r, http.MethodGet, "/api/admin/unmatched-mails?kind=sender_auth_failed", "")
+	if w.Code != http.StatusOK {
+		t.Fatalf("list status = %d body=%s", w.Code, w.Body.String())
+	}
+	var resp struct {
+		Items []unmatchedMessageDTO `json:"items"`
+		Total int64                 `json:"total"`
+	}
+	if err := json.Unmarshal(w.Body.Bytes(), &resp); err != nil {
+		t.Fatal(err)
+	}
+	if resp.Total != 1 || len(resp.Items) != 1 || resp.Items[0].ID != seeded.ID || resp.Items[0].Kind != db.UnmatchedKindSenderAuthFailed {
+		t.Fatalf("sender_auth_failed filter mismatch: %+v", resp)
+	}
+}
+
 func TestAdminUnmatchedListFilterAndSettings(t *testing.T) {
 	h, stores, attStorage := newUnmatchedAdminTestHandler(t)
 	now := time.Now()

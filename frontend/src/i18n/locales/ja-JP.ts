@@ -585,6 +585,7 @@ export default {
       allKinds: 'すべての種類',
       kindUnknownUser: '不明なアカウント',
       kindUnknownDomain: '未設定ドメイン',
+      kindSenderAuthFailed: '送信者認証に失敗',
       filter: '絞り込み',
       reset: 'リセット',
       from: '開始日',

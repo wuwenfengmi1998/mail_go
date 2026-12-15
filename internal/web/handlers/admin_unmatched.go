@@ -98,7 +98,8 @@ func toUnmatchedDetailDTO(msg *db.UnmatchedMessage, attachments []db.UnmatchedAt
 func (h *AdminHandler) ListUnmatchedMails(c *gin.Context) {
 	page, size := parsePage(c, 20)
 	kind := strings.TrimSpace(c.Query("kind"))
-	if kind != "" && kind != db.UnmatchedKindUnknownUser && kind != db.UnmatchedKindUnknownDomain {
+	if kind != "" && kind != db.UnmatchedKindUnknownUser &&
+		kind != db.UnmatchedKindUnknownDomain && kind != db.UnmatchedKindSenderAuthFailed {
 		kind = ""
 	}
 	filter := store.UnmatchedMessageFilter{

@@ -448,8 +448,10 @@ func (s *smtpSession) Data(r io.Reader) error {
 		return err
 	}
 
-	// 入站发件人认证：SPF/DKIM/DMARC 仅做校验与标记，不拒收邮件。
-	// 认证提交（本地用户）跳过；本地收件人与调试暂存收件人都需要校验。
+	// 入站发件人认证：结果写入邮件；外域仅标记，本域匿名发件人还必须
+	// 有对齐的 SPF/DKIM 通过（见下方策略判断）。认证提交（本地用户）
+	// 跳过；本地收件人与调试暂存收件人都需要校验。
+	var inboundAuth *mailauth.Result
 	if s.mode == smtpModeInbound && !s.authenticated && (len(s.localRcpts) > 0 || len(s.debugRcpts) > 0) && s.backend.server.authVerifier != nil {
 		helo := ""
 		if s.smtpConn != nil {
@@ -462,6 +464,7 @@ func (s *smtpSession) Data(r io.Reader) error {
 		parsed.authDetail = authRes.Detail
 		data = mailauth.PrependAuthenticationResults(data, authRes.Header)
 		s.recordDetail(fmt.Sprintf("认证 SPF=%s DKIM=%s DMARC=%s", authRes.SPF, authRes.DKIM, authRes.DMARC))
+		inboundAuth = &authRes
 	}
 
 	// 本地认证提交（网页之外：SMTP AUTH 直投本地收件人）：用发件域 DKIM
@@ -483,14 +486,34 @@ func (s *smtpSession) Data(r io.Reader) error {
 		}
 	}
 
+	attTotal := attachmentSize(parsed)
+	msgBytes := messageStorageSize(parsed, data)
+	perCopyBytes := msgBytes + attTotal
+
+	// 本域发件人保护必须在任何用户配额预扣和落库之前判定。策略拒收的
+	// 邮件不投递给任何用户；若开启调试捕获且配额充足，仅留存管理员可见
+	// 的调试副本（不改变对发件方的拒绝应答）。临时失败不留副本，避免
+	// 发件方重试成功后调试信箱残留重复邮件。
+	if inboundAuth != nil {
+		action, reason, policyErr := evaluateInboundSenderPolicy(*inboundAuth, s.backend.server.stores.Domains.IsLocalDomain)
+		if policyErr != nil {
+			log.Printf("SMTP: 入站发件人策略查询本域失败: %v", policyErr)
+		}
+		if action != inboundSenderAllow {
+			if action == inboundSenderReject {
+				captured := s.captureAuthRejectedMessage(parsed, data, msgBytes, contentHash, perCopyBytes)
+				s.recordDetail(fmt.Sprintf("入站认证拒收（%s），调试暂存%d", reason, captured))
+			}
+			s.recordFail(reason)
+			return inboundSenderPolicyError(action)
+		}
+	}
+
 	// 存储配额：按实际持久化内容计量（原始邮件 + 正文 + 附件），不只看
 	// 附件。无附件邮件同样会写入 RawData/TextBody/HtmlBody，若不计费外部
 	// 匿名发件人可无限投递耗尽共享磁盘。任一本地收件人配额不足则整封以
 	// 452 临时失败拒收（发件方按退避重试），避免部分投递；总量在 DATA
 	// 阶段才可知，无法在 RCPT 阶段按收件人拒绝。
-	attTotal := attachmentSize(parsed)
-	msgBytes := messageStorageSize(parsed, data)
-	perCopyBytes := msgBytes + attTotal
 	rcptUser, charged, qerr := s.reserveLocalQuota(perCopyBytes)
 	if qerr != nil {
 		return qerr
@@ -499,46 +522,7 @@ func (s *smtpSession) Data(r io.Reader) error {
 	// 调试邮件预扣：先排除重试重复指纹，再按份数原子预扣配额。预扣失败
 	// 只跳过调试暂存，不影响同一事务内的真实收件人投递；若整封只有调试
 	// 收件人，Data 末尾仍返回原 451 relay denied 拒绝响应。
-	var pendingDebug []debugRecipient
-	debugReserved := int64(0)
-	if len(s.debugRcpts) > 0 {
-		seen := make(map[string]bool, len(s.debugRcpts))
-		for _, rcpt := range s.debugRcpts {
-			key := unmatchedDedupeKey(s.from, rcpt.Address, contentHash)
-			if seen[key] {
-				continue
-			}
-			seen[key] = true
-			exists, exErr := s.backend.server.stores.Unmatched.ExistsDedupeKey(key)
-			if exErr != nil {
-				log.Printf("SMTP: 调试邮件查重失败 %s: %v", rcpt.Address, exErr)
-				continue
-			}
-			if exists {
-				log.Printf("SMTP: duplicate undeliverable message skipped for %s", rcpt.Address)
-				continue
-			}
-			rcpt.DedupeKey = key
-			pendingDebug = append(pendingDebug, rcpt)
-		}
-		if len(pendingDebug) > 0 {
-			totalDebug := perCopyBytes * int64(len(pendingDebug))
-			if perCopyBytes > 0 && int64(len(pendingDebug)) > math.MaxInt64/perCopyBytes {
-				totalDebug = math.MaxInt64
-			}
-			okReserve, rErr := s.backend.server.stores.Unmatched.TryReserveQuota(totalDebug)
-			if rErr != nil {
-				log.Printf("SMTP: 调试邮件配额预扣失败: %v", rErr)
-				okReserve = false
-			}
-			if okReserve {
-				debugReserved = totalDebug
-			} else {
-				log.Printf("SMTP: 调试邮件存储配额不足，跳过暂存（%d 份）", len(pendingDebug))
-				pendingDebug = nil
-			}
-		}
-	}
+	pendingDebug, debugReserved := s.reserveDebugCopies(s.debugRcpts, contentHash, perCopyBytes)
 
 	// Local recipients: classify into a target folder (INBOX by default),
 	// then deliver the message.
@@ -594,29 +578,7 @@ func (s *smtpSession) Data(r io.Reader) error {
 
 	// 调试邮件暂存：仅写入后台调试库，不进入任何用户邮箱；失败的副本
 	// 通过配额对账回退预扣量。
-	debugCaptured := 0
-	if len(pendingDebug) > 0 {
-		helo := ""
-		if s.smtpConn != nil {
-			helo = s.smtpConn.Hostname()
-		}
-		debugStored := int64(0)
-		for _, rcpt := range pendingDebug {
-			_, stored, saveErr := s.saveUnmatchedMessage(rcpt, parsed, data, msgBytes, helo)
-			if saveErr != nil {
-				log.Printf("SMTP: failed to save undeliverable message for %s: %v", rcpt.Address, saveErr)
-				continue
-			}
-			debugStored += stored
-			debugCaptured++
-			log.Printf("SMTP: undeliverable message captured for %s (%s)", rcpt.Address, rcpt.Kind)
-		}
-		if refund := debugReserved - debugStored; refund > 0 {
-			if err := s.backend.server.stores.Unmatched.RefundQuota(refund); err != nil {
-				log.Printf("SMTP: 调试邮件配额回退失败: %v", err)
-			}
-		}
-	}
+	debugCaptured := s.saveDebugCopies(pendingDebug, debugReserved, parsed, data, msgBytes)
 
 	// External recipients: queue for outbound delivery.
 	externalQueued := 0
@@ -877,6 +839,105 @@ func (s *smtpSession) reconcileQuota(charged, storedByUser map[uint]int64) {
 			_ = s.backend.server.stores.Users.UpdateUsedBytes(uid, -refund)
 		}
 	}
+}
+
+func (s *smtpSession) smtpHelo() string {
+	if s.smtpConn == nil {
+		return ""
+	}
+	return s.smtpConn.Hostname()
+}
+
+// captureAuthRejectedMessage 在发件人认证策略最终拒收时，尽力保存管理员
+// 可见的调试副本。调试关闭、配额不足或保存失败都不影响拒收结果，也绝不
+// 回退为向用户投递。
+func (s *smtpSession) captureAuthRejectedMessage(parsed *parsedSMTPMessage, data []byte, msgBytes int64, contentHash [32]byte, perCopyBytes int64) int {
+	if !s.debugCaptureAvailable() {
+		return 0
+	}
+	candidates := make([]debugRecipient, 0, len(s.localRcpts)+len(s.debugRcpts))
+	for _, addr := range s.localRcpts {
+		candidates = append(candidates, debugRecipient{Address: addr, Kind: db.UnmatchedKindSenderAuthFailed})
+	}
+	for _, rcpt := range s.debugRcpts {
+		rcpt.Kind = db.UnmatchedKindSenderAuthFailed
+		candidates = append(candidates, rcpt)
+	}
+	if len(candidates) == 0 {
+		return 0
+	}
+	pending, reserved := s.reserveDebugCopies(candidates, contentHash, perCopyBytes)
+	return s.saveDebugCopies(pending, reserved, parsed, data, msgBytes)
+}
+
+// reserveDebugCopies 按重试去重指纹筛选后，原子预扣全部调试副本配额。
+func (s *smtpSession) reserveDebugCopies(candidates []debugRecipient, contentHash [32]byte, perCopyBytes int64) ([]debugRecipient, int64) {
+	if len(candidates) == 0 {
+		return nil, 0
+	}
+	seen := make(map[string]bool, len(candidates))
+	pending := make([]debugRecipient, 0, len(candidates))
+	for _, rcpt := range candidates {
+		key := unmatchedDedupeKey(s.from, rcpt.Address, contentHash)
+		if seen[key] {
+			continue
+		}
+		seen[key] = true
+		exists, err := s.backend.server.stores.Unmatched.ExistsDedupeKey(key)
+		if err != nil {
+			log.Printf("SMTP: 调试邮件查重失败 %s: %v", rcpt.Address, err)
+			continue
+		}
+		if exists {
+			log.Printf("SMTP: duplicate undeliverable message skipped for %s", rcpt.Address)
+			continue
+		}
+		rcpt.DedupeKey = key
+		pending = append(pending, rcpt)
+	}
+	if len(pending) == 0 {
+		return nil, 0
+	}
+	total := perCopyBytes * int64(len(pending))
+	if perCopyBytes > 0 && int64(len(pending)) > math.MaxInt64/perCopyBytes {
+		total = math.MaxInt64
+	}
+	okReserve, err := s.backend.server.stores.Unmatched.TryReserveQuota(total)
+	if err != nil {
+		log.Printf("SMTP: 调试邮件配额预扣失败: %v", err)
+		okReserve = false
+	}
+	if !okReserve {
+		log.Printf("SMTP: 调试邮件存储配额不足，跳过暂存（%d 份）", len(pending))
+		return nil, 0
+	}
+	return pending, total
+}
+
+// saveDebugCopies 保存已预扣配额的调试副本，并退还实际未落库部分的配额。
+func (s *smtpSession) saveDebugCopies(pending []debugRecipient, reserved int64, parsed *parsedSMTPMessage, data []byte, msgBytes int64) int {
+	if len(pending) == 0 {
+		return 0
+	}
+	helo := s.smtpHelo()
+	storedTotal := int64(0)
+	captured := 0
+	for _, rcpt := range pending {
+		_, stored, err := s.saveUnmatchedMessage(rcpt, parsed, data, msgBytes, helo)
+		if err != nil {
+			log.Printf("SMTP: failed to save undeliverable message for %s: %v", rcpt.Address, err)
+			continue
+		}
+		storedTotal += stored
+		captured++
+		log.Printf("SMTP: undeliverable message captured for %s (%s)", rcpt.Address, rcpt.Kind)
+	}
+	if refund := reserved - storedTotal; refund > 0 {
+		if err := s.backend.server.stores.Unmatched.RefundQuota(refund); err != nil {
+			log.Printf("SMTP: 调试邮件配额回退失败: %v", err)
+		}
+	}
+	return captured
 }
 
 // unmatchedDedupeKey 计算调试邮件的去重指纹：信封发件人、信封收件人与

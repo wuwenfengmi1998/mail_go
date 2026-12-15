@@ -261,8 +261,9 @@
 - [ ] CSP `script-src 'unsafe-inline'`（`middleware/security.go:19`）：长期改 nonce 方案，恢复 XSS 纵深防御。
 - [ ] 邮件远程图片（CSP `img-src https:`）：默认屏蔽、点击加载，防追踪像素泄露收件人 IP/UA。
 - [x] 入站邮件 SPF/DKIM/DMARC 验证：当前伪造发件人的钓鱼邮件原样入库展示。
-  - 已完成（2026-11-04）：新增 `internal/mailauth`，SPF 使用 `blitiri.com.ar/go/spf`，DKIM/DMARC 复用 `go-msgauth`；仅对匿名入站本地投递校验，默认 `[smtp] inbound_auth = "tag"` 只标记不拒收（避免误伤转发邮件）。结果写入 `Authentication-Results` 头与 `Message.AuthSPF/AuthDKIM/AuthDMARC/AuthDetail`，Web 详情页展示徽标与 DMARC 失败告警，IMAP/POP3 客户端可从原始邮件头看到结果。
-  - 验证：`internal/mailauth` 单测覆盖 SPF/DKIM/DMARC 通过/失败/超时/对齐、伪造认证头剥离；`internal/smtp_server` 集成测试覆盖入站落库与头注入；`go test ./...` 通过。
+  - 已完成（2026-11-04）：新增 `internal/mailauth`，SPF 使用 `blitiri.com.ar/go/spf`，DKIM/DMARC 复用 `go-msgauth`；仅对匿名入站本地投递校验，默认 `[smtp] inbound_auth = "tag"` 对外域只标记不拒收（避免误伤转发邮件）。结果写入 `Authentication-Results` 头与 `Message.AuthSPF/AuthDKIM/AuthDMARC/AuthDetail`，Web 详情页展示徽标与 DMARC 失败告警，IMAP/POP3 客户端可从原始邮件头看到结果。
+  - 补强（2026-12-15）：`tag` 模式仍对外域只标记，但匿名入站邮件的 From 域为已配置本域（含子域）时，必须有与 From 域对齐的 SPF 或 DKIM 通过（不依赖是否发布 DMARC 记录），否则以 550 5.7.1 拒收；DNS 临时失败等暂无法判定的情况返回 451 4.7.1 请发件方重试。无法可靠解析的畸形 From，以及包含本域地址的多地址 From，同样拒收。策略在任何用户配额预扣和落库前执行，不投递 INBOX、不触发转发/自动回复；开启收件调试且配额充足时，最终拒收邮件以 `sender_auth_failed` 类型保存管理员可见的调试副本（仍对外返回 550，临时失败不留副本）。`inbound_auth = "off"` 继续完全关闭校验与拒收。
+  - 验证：`internal/mailauth` 单测覆盖 SPF/DKIM/DMARC 通过/失败/超时/对齐、伪造认证头剥离及对齐认证结论；`internal/smtp_server` 集成测试覆盖入站落库与头注入、本域伪造 550 拒收与调试留存、调试关闭/配额耗尽、混合收件人、临时失败 451、外域 fail 仍投递、本域无 DMARC 记录但 SPF 对齐通过；`go test ./...` 通过。
 - [ ] Unix socket 0666（`web/server.go:493`）：本地多用户主机依赖目录权限兜底，可收紧 0660。
 - [ ] RawData 双份存储（附件落盘 + 整封 RawData 入库）：存储翻倍，放大 #19 的 DoS 效果。
 

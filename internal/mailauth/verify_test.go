@@ -172,6 +172,78 @@ func TestVerifySPFFailAndDMARCFail(t *testing.T) {
 	if res.DMARCPolicy != "quarantine" {
 		t.Fatalf("DMARC policy = %q, want quarantine", res.DMARCPolicy)
 	}
+	if res.AlignedPass || res.Inconclusive {
+		t.Fatalf("AlignedPass=%v Inconclusive=%v, want false/false", res.AlignedPass, res.Inconclusive)
+	}
+}
+
+func TestVerifyAlignedPassWithoutDMARCPolicy(t *testing.T) {
+	resolver := newFakeResolver()
+	resolver.txt["example.com"] = []string{"v=spf1 ip4:203.0.113.7 -all"}
+
+	v := New("mail.example.com", time.Second, 5)
+	v.Resolver = resolver
+	res := v.Verify(context.Background(), testMessage("alice@example.com"), net.ParseIP("203.0.113.7"), "mx.example.com", "alice@example.com")
+	if res.SPF != ResultPass {
+		t.Fatalf("SPF = %q, want pass (detail=%q)", res.SPF, res.Detail)
+	}
+	if res.DMARC != ResultNone {
+		t.Fatalf("DMARC = %q, want none without policy record", res.DMARC)
+	}
+	if !res.AlignedPass {
+		t.Fatalf("AlignedPass = false, want true (detail=%q)", res.Detail)
+	}
+	if res.Inconclusive {
+		t.Fatal("Inconclusive = true, want false")
+	}
+	if len(res.FromDomains) != 1 || res.FromDomains[0] != "example.com" {
+		t.Fatalf("FromDomains = %v, want [example.com]", res.FromDomains)
+	}
+}
+
+func TestVerifyTempErrorIsInconclusive(t *testing.T) {
+	resolver := newFakeResolver()
+	resolver.block = true
+	v := New("mail.example.com", 20*time.Millisecond, 5)
+	v.Resolver = resolver
+	res := v.Verify(context.Background(), testMessage("alice@example.com"), net.ParseIP("203.0.113.7"), "mx.example.com", "alice@example.com")
+	if res.AlignedPass {
+		t.Fatalf("AlignedPass = true on DNS failure: %+v", res)
+	}
+	if !res.Inconclusive {
+		t.Fatalf("Inconclusive = false on aligned SPF temperror (detail=%q)", res.Detail)
+	}
+}
+
+func TestVerifyFromHeaderDomains(t *testing.T) {
+	resolver := newFakeResolver()
+	v := New("mailgo", time.Second, 5)
+	v.Resolver = resolver
+
+	multiple := v.Verify(context.Background(), testMessage("alice@example.com, bob@other.test"), net.ParseIP("203.0.113.7"), "mx.example.com", "alice@example.com")
+	if multiple.FromMalformed {
+		t.Fatal("well-formed multiple From must not be marked malformed")
+	}
+	if len(multiple.FromDomains) != 2 || multiple.FromDomains[0] != "example.com" || multiple.FromDomains[1] != "other.test" {
+		t.Fatalf("FromDomains = %v, want [example.com other.test]", multiple.FromDomains)
+	}
+	if multiple.DMARC != ResultPermError || multiple.AlignedPass {
+		t.Fatalf("DMARC=%q AlignedPass=%v, want permerror/false", multiple.DMARC, multiple.AlignedPass)
+	}
+
+	invalid := v.Verify(context.Background(), testMessage("not an address"), net.ParseIP("203.0.113.7"), "mx.example.com", "alice@example.com")
+	if !invalid.FromMalformed {
+		t.Fatalf("malformed From not flagged (detail=%q)", invalid.Detail)
+	}
+	if invalid.AlignedPass || invalid.Inconclusive {
+		t.Fatalf("malformed From must not be authenticated: %+v", invalid)
+	}
+
+	duplicate := []byte("From: alice@other.test\r\nFrom: alice@example.com\r\nTo: rcpt@example.com\r\n\r\nbody\r\n")
+	dupRes := v.Verify(context.Background(), duplicate, net.ParseIP("203.0.113.7"), "mx.example.com", "alice@example.com")
+	if !dupRes.FromMalformed {
+		t.Fatalf("duplicate From headers not flagged (detail=%q)", dupRes.Detail)
+	}
 }
 
 func TestVerifyDMARCRelaxedAlignment(t *testing.T) {
@@ -197,6 +269,29 @@ func TestVerifyDMARCRelaxedAlignment(t *testing.T) {
 	}
 	if res.DMARC != ResultPass {
 		t.Fatalf("DMARC = %q, want pass via relaxed DKIM alignment (detail=%q)", res.DMARC, res.Detail)
+	}
+	if !res.AlignedPass {
+		t.Fatal("AlignedPass = false, want true for DMARC pass")
+	}
+}
+
+func TestVerifyStrictDMARCRejectsRelaxedSPFAsProof(t *testing.T) {
+	resolver := newFakeResolver()
+	resolver.txt["example.com"] = []string{"v=spf1 ip4:203.0.113.7 -all"}
+	resolver.txt["_dmarc.example.com"] = []string{"v=DMARC1; p=reject; aspf=s"}
+
+	v := New("mail.example.com", time.Second, 5)
+	v.Resolver = resolver
+	raw := testMessage("alice@sub.example.com")
+	res := v.Verify(context.Background(), raw, net.ParseIP("203.0.113.7"), "mx.example.com", "alice@example.com")
+	if res.SPF != ResultPass {
+		t.Fatalf("SPF = %q, want pass (detail=%q)", res.SPF, res.Detail)
+	}
+	if res.DMARC != ResultFail {
+		t.Fatalf("DMARC = %q, want fail under strict SPF alignment (detail=%q)", res.DMARC, res.Detail)
+	}
+	if res.AlignedPass {
+		t.Fatal("AlignedPass = true, strict DMARC failure must not count as aligned proof")
 	}
 }
 
@@ -276,6 +371,9 @@ func TestVerifyMissingFromHeader(t *testing.T) {
 	res := v.Verify(context.Background(), raw, net.ParseIP("203.0.113.7"), "mx.example.com", "alice@example.com")
 	if res.DMARC != ResultPermError {
 		t.Fatalf("DMARC = %q, want permerror (detail=%q)", res.DMARC, res.Detail)
+	}
+	if !res.FromMalformed {
+		t.Fatal("missing From header must be marked malformed")
 	}
 }
 

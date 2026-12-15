@@ -8,7 +8,7 @@ The web UI is responsive: a three-pane layout (top navigation + folder sidebar +
 ## Features
 
 - **Mail protocols**: SMTP (send), IMAP (sync), POP3 (receive), all with TLS support
-- **Inbound sender authentication**: SPF / DKIM / DMARC verification for anonymous inbound mail, with results written to `Authentication-Results` and shown in the web mail view; tag-only by default (no rejection) to avoid breaking forwarded mail, disable with `[smtp] inbound_auth = "off"`
+- **Inbound sender authentication**: SPF / DKIM / DMARC verification for anonymous inbound mail, with results written to `Authentication-Results` and shown in the web mail view. In the default `tag` mode external senders are only tagged (no rejection, to avoid breaking forwarded mail), while mail whose From domain is a configured local domain must pass aligned SPF or DKIM and is otherwise rejected (550; 451 on temporary verification failures). Rejected copies are captured in the admin debug mailbox when debug capture is enabled. Disable everything with `[smtp] inbound_auth = "off"`
 - **External delivery**: authenticated users can send mail to external addresses (Gmail/Outlook, etc.), with a built-in outbound queue, **concurrent worker pool delivery** (default 4 workers + max 2 concurrent connections per recipient domain), direct MX delivery, STARTTLS, exponential backoff retry, bounce notifications and DKIM signing
 - **Multi-language UI (i18n)**: Chinese / English / Japanese, selectable in user settings (or auto-follow the browser language via Accept-Language; English is the fallback), covering all user and admin pages, 12-hour time formats (AM/PM) and error messages
 - **Modern SPA frontend**: Vue 3 + TypeScript + Tailwind CSS 4, responsive desktop/mobile layouts, light/dark modes, four color themes and refreshed logo/branding, talking to a Gin JSON API; the Vite build is embedded into the single Go binary
@@ -134,7 +134,7 @@ domain = "example.com"                     # mail domain
 tls_cert = ""                              # TLS certificate path (empty = TLS disabled)
 tls_key = ""                               # TLS private key path
 max_message_bytes = 67108864               # max 64MB per message
-inbound_auth = "tag"                       # inbound authentication: off | tag (tag = verify and annotate, default)
+inbound_auth = "tag"                       # off | tag (tag = tag external senders, reject unauthenticated local senders; default)
 inbound_auth_timeout = 5                   # total DNS timeout for authentication checks (seconds)
 inbound_auth_max_dkim = 5                  # max DKIM signatures verified per message
 

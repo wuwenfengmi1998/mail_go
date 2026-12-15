@@ -294,15 +294,15 @@ function openMail(item: UnmatchedMail) {
 }
 
 function kindLabel(kind: string): string {
-  return kind === 'unknown_domain'
-    ? t('admin.unmatchedMails.kindUnknownDomain')
-    : t('admin.unmatchedMails.kindUnknownUser')
+  if (kind === 'unknown_domain') return t('admin.unmatchedMails.kindUnknownDomain')
+  if (kind === 'sender_auth_failed') return t('admin.unmatchedMails.kindSenderAuthFailed')
+  return t('admin.unmatchedMails.kindUnknownUser')
 }
 
 function kindTone(kind: string): string {
-  return kind === 'unknown_domain'
-    ? 'bg-amber-500/10 text-amber-600 dark:text-amber-400'
-    : 'bg-sky-500/10 text-sky-600 dark:text-sky-400'
+  if (kind === 'unknown_domain') return 'bg-amber-500/10 text-amber-600 dark:text-amber-400'
+  if (kind === 'sender_auth_failed') return 'bg-rose-500/10 text-rose-600 dark:text-rose-400'
+  return 'bg-sky-500/10 text-sky-600 dark:text-sky-400'
 }
 </script>
 
@@ -401,6 +401,7 @@ function kindTone(kind: string): string {
         <option value="">{{ t('admin.unmatchedMails.allKinds') }}</option>
         <option value="unknown_user">{{ t('admin.unmatchedMails.kindUnknownUser') }}</option>
         <option value="unknown_domain">{{ t('admin.unmatchedMails.kindUnknownDomain') }}</option>
+        <option value="sender_auth_failed">{{ t('admin.unmatchedMails.kindSenderAuthFailed') }}</option>
       </select>
       <input
         v-model="form.from"

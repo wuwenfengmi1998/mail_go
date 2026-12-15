@@ -585,6 +585,7 @@ export default {
       allKinds: '全部类型',
       kindUnknownUser: '未知账户',
       kindUnknownDomain: '未配置域名',
+      kindSenderAuthFailed: '发件人认证未通过',
       filter: '筛选',
       reset: '重置',
       from: '开始日期',

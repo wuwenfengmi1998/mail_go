@@ -8,7 +8,7 @@ Web 前端采用响应式布局：桌面端为顶部导航 + 左侧文件夹栏 
 ## 功能特性
 
 - **邮件协议**：SMTP（发送）、IMAP（同步）、POP3（收取），均支持 TLS 加密
-- **入站发件人认证**：对匿名入站邮件执行 SPF / DKIM / DMARC 校验，结果写入 `Authentication-Results` 头并在 Web 邮件详情中展示；默认只标记不拒收，避免误伤转发邮件，可用 `[smtp] inbound_auth = "off"` 关闭
+- **入站发件人认证**：对匿名入站邮件执行 SPF / DKIM / DMARC 校验，结果写入 `Authentication-Results` 头并在 Web 邮件详情中展示；默认 `tag` 模式下外域邮件只标记不拒收（避免误伤转发邮件），但 From 域为已配置本地域时必须通过对齐的 SPF 或 DKIM 校验，否则拒收（550；临时校验失败为 451），开启收件调试时拒收副本会进入后台调试邮件。可用 `[smtp] inbound_auth = "off"` 完全关闭
 - **外部投递**：认证用户可向外部邮箱（Gmail/Outlook 等）发送邮件，内置外发队列、**并发 worker 池投递**（默认 4 线程 + 每收件域并发上限 2）、MX 直投、STARTTLS、指数退避重试、退信通知与 DKIM 签名
 - **多语言界面（i18n）**：中文 / 英文 / 日文，在「设置」页可选择界面语言（或自动跟随浏览器 Accept-Language，英语兜底），覆盖全部用户页与管理后台、12 小时制时间与错误提示
 - **现代化 SPA 前端**：Vue 3 + TypeScript + Tailwind CSS 4，桌面端与移动端响应式布局，支持亮/暗色、四套主题色与全新的 Logo / 品牌视觉，通过 Gin JSON API 与后端交互；Vite 构建产物内嵌进单个 Go 二进制
@@ -132,7 +132,7 @@ domain = "example.com"                     # 邮件域名
 tls_cert = ""                             # TLS 证书路径（留空则不启用 TLS）
 tls_key = ""                              # TLS 私钥路径
 max_message_bytes = 67108864              # 单封邮件最大 64MB
-inbound_auth = "tag"                      # 入站发件人认证：off 关闭，tag 校验并标记（默认，不拒收）
+inbound_auth = "tag"                      # 入站发件人认证：off 关闭，tag 外域仅标记、本域未认证拒收（默认）
 inbound_auth_timeout = 5                  # 认证校验 DNS 总超时（秒）
 inbound_auth_max_dkim = 5                 # 单封邮件最多校验的 DKIM 签名数
 

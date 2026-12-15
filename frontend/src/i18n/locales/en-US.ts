@@ -585,6 +585,7 @@ export default {
       allKinds: 'All types',
       kindUnknownUser: 'Unknown account',
       kindUnknownDomain: 'Unconfigured domain',
+      kindSenderAuthFailed: 'Sender authentication failed',
       filter: 'Filter',
       reset: 'Reset',
       from: 'From date',

@@ -324,14 +324,17 @@ func (AutoClassifyRule) TableName() string {
 	return "auto_classify_rules"
 }
 
-// 调试捕获邮件类型：本地域但账户不存在 / 未配置的域名。
+// 调试捕获邮件类型：本地域但账户不存在 / 未配置的域名 / 入站发件人
+// 认证策略拒收。
 const (
-	UnmatchedKindUnknownUser   = "unknown_user"
-	UnmatchedKindUnknownDomain = "unknown_domain"
+	UnmatchedKindUnknownUser      = "unknown_user"
+	UnmatchedKindUnknownDomain    = "unknown_domain"
+	UnmatchedKindSenderAuthFailed = "sender_auth_failed"
 )
 
-// UnmatchedMessage 保存仅用于后台调试的未投递邮件副本（收件账户不存在
-// 或收件域未配置）。这类邮件不会进入任何用户邮箱，SMTP 对外仍返回拒绝。
+// UnmatchedMessage 保存仅用于后台调试的未投递邮件副本（收件账户不存在、
+// 收件域未配置或发件人认证策略拒收）。这类邮件不会进入任何用户邮箱，
+// SMTP 对外仍返回拒绝。
 type UnmatchedMessage struct {
 	ID           uint   `gorm:"primaryKey" json:"id"`
 	EnvelopeFrom string `gorm:"size:512" json:"envelope_from"`

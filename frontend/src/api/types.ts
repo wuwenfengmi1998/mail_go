@@ -249,7 +249,7 @@ export interface UnmatchedMail {
   id: number
   envelope_from: string
   envelope_to: string
-  kind: 'unknown_user' | 'unknown_domain' | string
+  kind: 'unknown_user' | 'unknown_domain' | 'sender_auth_failed' | string
   client_ip: string
   helo: string
   message_id: string
