@@ -343,10 +343,7 @@ func (h *AuthHandler) UpdateLanguage(c *gin.Context) {
 // signatureHasContent 判断签名 HTML 是否包含实际内容：文字或图片均可，
 // 仅含空段落/换行（Quill 空内容 <p><br></p>）视为空。
 func signatureHasContent(value string) bool {
-	if htmlHasContent(value) {
-		return true
-	}
-	return strings.Contains(strings.ToLower(value), "<img")
+	return htmlHasContent(value)
 }
 
 // normalizeSignature 归一化签名 HTML：仅空白或空富文本结构保存为空串（清除）。

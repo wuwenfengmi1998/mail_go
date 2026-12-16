@@ -190,12 +190,17 @@ func (h *AutoReplyHandler) normalizeRules(inputs []autoReplyRuleInput) ([]db.Aut
 
 var htmlTagPattern = regexp.MustCompile(`<[^>]*>`)
 
-// htmlHasContent 判断富文本内容是否包含实际文字（Quill 空内容为 <p><br></p>）。
+// htmlHasContent 判断富文本内容是否包含实际文字或图片
+// （Quill 空内容为 <p><br></p>）。
 func htmlHasContent(value string) bool {
-	if strings.TrimSpace(value) == "" {
+	trimmed := strings.TrimSpace(value)
+	if trimmed == "" {
 		return false
 	}
-	stripped := htmlTagPattern.ReplaceAllString(value, "")
+	if strings.Contains(strings.ToLower(trimmed), "<img") {
+		return true
+	}
+	stripped := htmlTagPattern.ReplaceAllString(trimmed, "")
 	stripped = html.UnescapeString(stripped)
 	stripped = strings.ReplaceAll(stripped, "\u00a0", " ")
 	return strings.TrimSpace(stripped) != ""

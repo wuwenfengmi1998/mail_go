@@ -10,6 +10,7 @@ import (
 	"testing"
 	"time"
 
+	"mail_go/internal/autoreply"
 	"mail_go/internal/db"
 	"mail_go/internal/store"
 
@@ -217,6 +218,59 @@ func TestAutoReplyRulesAreUserScoped(t *testing.T) {
 	other, err := stores.AutoReplies.ListByUser(2)
 	if err != nil || len(other) != 1 || other[0].MatchSubject != "other" {
 		t.Fatalf("other user rules changed: %+v (err=%v)", other, err)
+	}
+}
+
+func TestAutoReplyRulesImageOnlyContent(t *testing.T) {
+	r, _, _ := newAutoReplyTestHandler(t)
+	body, err := json.Marshal(map[string]any{
+		"rules": []map[string]any{{
+			"match_subject": "",
+			"text_content":  "",
+			"html_content":  `<p><img src="data:image/png;base64,AAAA"></p>`,
+			"permanent":     true,
+		}},
+	})
+	if err != nil {
+		t.Fatalf("marshal: %v", err)
+	}
+	w := doAutoReplyJSON(t, r, http.MethodPut, string(body))
+	if w.Code != http.StatusOK {
+		t.Fatalf("image-only rule status = %d: %s", w.Code, w.Body.String())
+	}
+}
+
+func TestAutoReplyRulesContentSizeLimit(t *testing.T) {
+	r, _, _ := newAutoReplyTestHandler(t)
+
+	// 新上限高于旧 64KB，允许内嵌 Base64 图片。
+	withinLimit, err := json.Marshal(map[string]any{
+		"rules": []map[string]any{{
+			"match_subject": "large",
+			"text_content":  strings.Repeat("a", 100*1024),
+			"permanent":     true,
+		}},
+	})
+	if err != nil {
+		t.Fatalf("marshal: %v", err)
+	}
+	if w := doAutoReplyJSON(t, r, http.MethodPut, string(withinLimit)); w.Code != http.StatusOK {
+		t.Fatalf("100KB content status = %d: %s", w.Code, w.Body.String())
+	}
+
+	tooLong, err := json.Marshal(map[string]any{
+		"rules": []map[string]any{{
+			"match_subject": "huge",
+			"text_content":  strings.Repeat("a", autoreply.MaxContentBytes+1),
+			"permanent":     true,
+		}},
+	})
+	if err != nil {
+		t.Fatalf("marshal: %v", err)
+	}
+	w := doAutoReplyJSON(t, r, http.MethodPut, string(tooLong))
+	if w.Code != http.StatusBadRequest || !strings.Contains(w.Body.String(), "自动回复内容过长") {
+		t.Fatalf("oversized content: status=%d body=%s", w.Code, w.Body.String())
 	}
 }
 

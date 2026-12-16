@@ -2,17 +2,37 @@
 import { onBeforeUnmount, onMounted, ref, watch } from 'vue'
 import { useI18n } from 'vue-i18n'
 import Quill from 'quill'
+import { BlockEmbed } from 'quill/blots/block'
 import 'quill/dist/quill.snow.css'
+
+class DividerBlot extends BlockEmbed {
+  static blotName = 'divider'
+  static tagName = 'hr'
+
+  static value() {
+    return true
+  }
+
+  static formats() {
+    return {}
+  }
+}
+
+Quill.register(DividerBlot)
 
 const props = withDefaults(
   defineProps<{
     modelValue: string
     placeholder?: string
-    enableImages?: boolean
+    showHeaders?: boolean
+    framed?: boolean
+    fill?: boolean
   }>(),
   {
     placeholder: '',
-    enableImages: false,
+    showHeaders: false,
+    framed: true,
+    fill: false,
   },
 )
 
@@ -32,7 +52,7 @@ const MAX_IMAGE_SOURCE_BYTES = 5 * 1024 * 1024
 const MAX_IMAGE_WIDTH = 600
 const MAX_IMAGE_HEIGHT = 600
 // data URL 字符串均为 ASCII，字符数即字节数；单张图片控制在约 360KB 内，
-// 为签名中的文字和其余图片留出 512KB 总上限空间。
+// 为正文/签名中的文字和其余图片留出 512KB 总上限空间。
 const MAX_IMAGE_DATA_URL_LENGTH = 360 * 1024
 
 function readFileAsDataURL(file: File): Promise<string> {
@@ -69,7 +89,7 @@ async function processImageFile(file: File): Promise<string> {
   }
 
   // 使用 data URL 作为图片源：站点 CSP 仅允许 img-src 'self' data: https:，
-  // blob: URL 会被拦截。data URL 同时与最终写入签名的格式一致。
+  // blob: URL 会被拦截。data URL 同时与最终写入富文本的格式一致。
   const sourceUrl = await readFileAsDataURL(file)
   const image = await loadImage(sourceUrl)
   let scale = Math.min(
@@ -135,30 +155,50 @@ async function insertImageFiles(range: { index: number; length: number }, files:
   }
 }
 
+function getHtml(): string {
+  return quill?.root.innerHTML ?? props.modelValue ?? ''
+}
+
+function getText(): string {
+  return quill?.getText() ?? ''
+}
+
+function focusStart() {
+  if (!quill) {
+    return
+  }
+  quill.setSelection(0, 0)
+}
+
+defineExpose({ getHtml, getText, focusStart })
+
 onMounted(() => {
   if (!editorRef.value) {
     return
   }
-  const toolbar: unknown[] = [
-    ['bold', 'italic', 'underline', 'strike'],
-    [{ list: 'ordered' }, { list: 'bullet' }],
-    ['link'],
-    ['clean'],
-  ]
-  const modules: Record<string, unknown> = { toolbar }
-  if (props.enableImages) {
-    toolbar.splice(3, 0, ['image'])
-    modules.uploader = {
-      mimetypes: IMAGE_MIMETYPES,
-      handler: (range: { index: number; length: number }, files: File[]) => {
-        void insertImageFiles(range, files)
-      },
-    }
+  const toolbar: unknown[] = []
+  if (props.showHeaders) {
+    toolbar.push([{ header: [1, 2, 3, false] }])
   }
+  toolbar.push(
+    ['bold', 'italic', 'underline', 'strike'],
+    [{ color: [] }, { background: [] }],
+    [{ list: 'ordered' }, { list: 'bullet' }],
+    ['link', 'image'],
+    ['clean'],
+  )
   quill = new Quill(editorRef.value, {
     theme: 'snow',
     placeholder: props.placeholder,
-    modules,
+    modules: {
+      toolbar,
+      uploader: {
+        mimetypes: IMAGE_MIMETYPES,
+        handler: (range: { index: number; length: number }, files: File[]) => {
+          void insertImageFiles(range, files)
+        },
+      },
+    },
   })
   if (props.modelValue) {
     quill.clipboard.dangerouslyPasteHTML(props.modelValue)
@@ -193,9 +233,20 @@ onBeforeUnmount(() => {
 </script>
 
 <template>
-  <div>
-    <div class="overflow-hidden rounded-lg border border-line bg-page">
-      <div ref="editorRef" class="min-h-32" />
+  <div :class="fill ? 'flex h-full min-h-0 flex-col' : ''">
+    <div
+      :class="
+        framed
+          ? 'overflow-hidden rounded-lg border border-line bg-page'
+          : fill
+            ? 'flex min-h-0 flex-1 flex-col'
+            : ''
+      "
+    >
+      <div
+        ref="editorRef"
+        :class="fill ? 'rich-editor-fill min-h-0 flex-1' : 'min-h-32'"
+      />
     </div>
     <p v-if="imageError" class="mt-1.5 text-xs text-red-500">{{ imageError }}</p>
   </div>

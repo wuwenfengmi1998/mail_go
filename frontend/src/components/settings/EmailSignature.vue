@@ -64,7 +64,6 @@ async function saveSignature() {
     <RichTextEditor
       v-model="signatureHtml"
       :placeholder="t('mail.settings.signaturePlaceholder')"
-      enable-images
     />
     <p v-if="error" class="mt-3 text-xs text-red-500">{{ error }}</p>
     <p v-if="notice" class="mt-3 text-xs text-primary">{{ notice }}</p>

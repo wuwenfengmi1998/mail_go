@@ -2,33 +2,16 @@
 import { computed, onMounted, ref } from 'vue'
 import { useI18n } from 'vue-i18n'
 import { useRoute, useRouter } from 'vue-router'
-import Quill from 'quill'
-import { BlockEmbed } from 'quill/blots/block'
-import 'quill/dist/quill.snow.css'
 import { getMessage, sendMessage } from '@/api/mail'
 import type { MessageDetail } from '@/api/types'
 import QuotaBar from '@/components/common/QuotaBar.vue'
+import RichTextEditor from '@/components/common/RichTextEditor.vue'
 import MailLayout from '@/components/layout/MailLayout.vue'
 import RecipientInput from '@/components/mail/RecipientInput.vue'
 import MailReplyChainCard from '@/components/mail/MailReplyChainCard.vue'
 import { useAuthStore } from '@/stores/auth'
 import { useFoldersStore } from '@/stores/folders'
 import { formatBytes } from '@/utils/format'
-
-class DividerBlot extends BlockEmbed {
-  static blotName = 'divider'
-  static tagName = 'hr'
-
-  static value() {
-    return true
-  }
-
-  static formats() {
-    return {}
-  }
-}
-
-Quill.register(DividerBlot)
 
 const { t } = useI18n()
 const route = useRoute()
@@ -39,13 +22,14 @@ const folders = useFoldersStore()
 const to = ref(typeof route.query.to === 'string' ? route.query.to : '')
 const cc = ref('')
 const subject = ref(typeof route.query.subject === 'string' ? route.query.subject : '')
-const editorRef = ref<HTMLElement | null>(null)
+const initialSignature = auth.user?.signature?.trim() ?? ''
+const htmlBody = ref(initialSignature ? `<p><br></p><hr>${initialSignature}` : '')
+const editorRef = ref<InstanceType<typeof RichTextEditor> | null>(null)
 const fileInput = ref<HTMLInputElement | null>(null)
 const files = ref<File[]>([])
 const sending = ref(false)
 const error = ref('')
 const replyTarget = ref<MessageDetail | null>(null)
-let quill: Quill | null = null
 
 const usedBytes = computed(() => auth.user?.used_bytes ?? 0)
 const quotaBytes = computed(() => auth.user?.quota_bytes ?? 0)
@@ -64,36 +48,10 @@ const replyId = computed(() => {
 })
 
 onMounted(async () => {
-  if (editorRef.value) {
-    quill = new Quill(editorRef.value, {
-      theme: 'snow',
-      placeholder: t('mail.compose.bodyPlaceholder'),
-      modules: {
-        toolbar: [
-          [{ header: [1, 2, 3, false] }],
-          ['bold', 'italic', 'underline', 'strike'],
-          [{ color: [] }, { background: [] }],
-          [{ list: 'ordered' }, { list: 'bullet' }],
-          ['link', 'image'],
-          ['clean'],
-        ],
-      },
-    })
-    insertSignature()
-  }
   if (replyId.value) {
     await loadReply(replyId.value)
   }
 })
-
-function insertSignature() {
-  const signature = auth.user?.signature?.trim()
-  if (!quill || !signature) {
-    return
-  }
-  quill.clipboard.dangerouslyPasteHTML(`<p><br></p><hr>${signature}`)
-  quill.setSelection(0, 0, 'silent')
-}
 
 function formatReplySubject(value: string): string {
   const trimmed = value.trim()
@@ -117,7 +75,7 @@ async function loadReply(id: number) {
     }
     to.value = recipient
     subject.value = formatReplySubject(original.subject || '')
-    quill?.setSelection(0, 0)
+    editorRef.value?.focusStart()
   } catch (err) {
     error.value = err instanceof Error ? err.message : t('common.network')
   }
@@ -150,8 +108,8 @@ async function send() {
     form.set('to', to.value.trim())
     form.set('cc', cc.value.trim())
     form.set('subject', subject.value)
-    form.set('body', quill?.getText() ?? '')
-    form.set('html_body', quill?.root.innerHTML ?? '')
+    form.set('body', editorRef.value?.getText() ?? '')
+    form.set('html_body', editorRef.value?.getHtml() ?? htmlBody.value)
     if (replyTarget.value) {
       form.set('reply_to_id', String(replyTarget.value.id))
     }
@@ -282,8 +240,15 @@ function fileSize(size: number): string {
         </span>
       </div>
 
-      <div class="flex-1">
-        <div ref="editorRef" class="h-full min-h-72" />
+      <div class="flex min-h-0 flex-1 flex-col">
+        <RichTextEditor
+          ref="editorRef"
+          v-model="htmlBody"
+          :placeholder="t('mail.compose.bodyPlaceholder')"
+          :framed="false"
+          fill
+          show-headers
+        />
       </div>
 
       <footer class="flex flex-wrap items-center gap-3 border-t border-line bg-page/30 px-4 py-3 text-xs text-content-3 sm:px-5">

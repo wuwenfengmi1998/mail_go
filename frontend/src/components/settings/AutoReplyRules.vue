@@ -12,7 +12,7 @@ import RichTextEditor from '@/components/common/RichTextEditor.vue'
 const { t } = useI18n()
 
 const maxRules = 20
-const maxContentBytes = 64 * 1024
+const maxContentBytes = 512 * 1024
 
 interface DraftRule {
   key: number
@@ -132,6 +132,9 @@ function htmlHasContent(value: string): boolean {
   }
   const container = document.createElement('div')
   container.innerHTML = value
+  if (container.querySelector('img')) {
+    return true
+  }
   return (container.textContent ?? '').replace(/\u00a0/g, ' ').trim() !== ''
 }
 

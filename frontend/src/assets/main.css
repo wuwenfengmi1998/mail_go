@@ -133,3 +133,14 @@
   border: 0;
   border-top: 1px solid var(--app-line);
 }
+
+/* 写信页：编辑器铺满剩余高度 */
+.ql-container.rich-editor-fill.ql-snow {
+  flex: 1 1 0%;
+  height: auto;
+  min-height: 18rem;
+}
+
+.rich-editor-fill .ql-editor {
+  height: 100%;
+}

@@ -29,8 +29,8 @@ const (
 	MaxRulesPerUser = 20
 	// MaxSubjectLength 限制匹配标题的字符数。
 	MaxSubjectLength = 255
-	// MaxContentBytes 限制纯文本或 HTML 内容的字节数。
-	MaxContentBytes = 64 * 1024
+	// MaxContentBytes 限制纯文本或 HTML 内容的字节数（HTML 可内嵌 Base64 图片）。
+	MaxContentBytes = 512 * 1024
 
 	autoReplyHeader = "X-MailGo-Auto-Reply"
 )
