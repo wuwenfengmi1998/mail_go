@@ -63,11 +63,21 @@ onMounted(async () => {
         ],
       },
     })
+    insertSignature()
   }
   if (replyId.value) {
     await loadReply(replyId.value)
   }
 })
+
+function insertSignature() {
+  const signature = auth.user?.signature?.trim()
+  if (!quill || !signature) {
+    return
+  }
+  quill.clipboard.dangerouslyPasteHTML(`<p><br></p>${signature}`)
+  quill.setSelection(0, 0, 'silent')
+}
 
 function formatReplySubject(value: string): string {
   const trimmed = value.trim()

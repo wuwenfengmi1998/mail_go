@@ -35,6 +35,8 @@ type UserStore interface {
 	UpdatePassword(userID uint, hashedPassword string) error
 	// UpdateLanguage 更新用户界面语言偏好（auto | en | zh | ja）。
 	UpdateLanguage(userID uint, lang string) error
+	// UpdateSignature 更新用户邮件签名（富文本 HTML，空串表示清除）。
+	UpdateSignature(userID uint, signature string) error
 	// TryReserveQuota 原子预扣 delta 字节：仅在不超过配额时生效并返回 true，
 	// 否则不做任何修改返回 false。防止并发提交绕过配额检查（TOCTOU）。
 	TryReserveQuota(userID uint, delta int64) (bool, error)
@@ -261,6 +263,12 @@ func (s *userStoreGorm) UpdateLanguage(userID uint, lang string) error {
 	}
 	return s.db.Model(&db.User{}).Where("id = ?", userID).
 		Update("language", lang).Error
+}
+
+// UpdateSignature 更新用户邮件签名（富文本 HTML，空串表示清除）。
+func (s *userStoreGorm) UpdateSignature(userID uint, signature string) error {
+	return s.db.Model(&db.User{}).Where("id = ?", userID).
+		Update("signature", signature).Error
 }
 
 // ListAll retrieves a paginated list of all users across all domains.

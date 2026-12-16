@@ -7,6 +7,7 @@ import (
 	"fmt"
 	"log"
 	"net/http"
+	"strings"
 	"time"
 
 	"mail_go/config"
@@ -54,6 +55,13 @@ type passwordUpdateRequest struct {
 type languageUpdateRequest struct {
 	Language string `json:"language"`
 }
+
+type signatureUpdateRequest struct {
+	Signature string `json:"signature"`
+}
+
+// maxSignatureBytes 限制签名 HTML（含内嵌 data URL 图片）的最大字节数。
+const maxSignatureBytes = 512 * 1024
 
 type banDTO struct {
 	IPAddress string    `json:"ip_address"`
@@ -329,6 +337,52 @@ func (h *AuthHandler) UpdateLanguage(c *gin.Context) {
 		return
 	}
 	currentUser.Language = lang
+	noContent(c)
+}
+
+// signatureHasContent 判断签名 HTML 是否包含实际内容：文字或图片均可，
+// 仅含空段落/换行（Quill 空内容 <p><br></p>）视为空。
+func signatureHasContent(value string) bool {
+	if htmlHasContent(value) {
+		return true
+	}
+	return strings.Contains(strings.ToLower(value), "<img")
+}
+
+// normalizeSignature 归一化签名 HTML：仅空白或空富文本结构保存为空串（清除）。
+func normalizeSignature(value string) string {
+	trimmed := strings.TrimSpace(value)
+	if trimmed == "" || !signatureHasContent(trimmed) {
+		return ""
+	}
+	return trimmed
+}
+
+// UpdateSignature persists the current user's mail signature (rich-text HTML).
+func (h *AuthHandler) UpdateSignature(c *gin.Context) {
+	value, _ := c.Get("currentUser")
+	currentUser, _ := value.(*db.User)
+	if currentUser == nil {
+		failKey(c, http.StatusUnauthorized, "unauthenticated", "未登录")
+		return
+	}
+
+	var req signatureUpdateRequest
+	if err := c.ShouldBindJSON(&req); err != nil {
+		failKey(c, http.StatusBadRequest, "invalid_request", "请求参数无效")
+		return
+	}
+	signature := normalizeSignature(req.Signature)
+	if len([]byte(signature)) > maxSignatureBytes {
+		failKey(c, http.StatusBadRequest, "signature_too_long",
+			"签名内容过长（最多 %d KB）", maxSignatureBytes/1024)
+		return
+	}
+	if err := h.stores.Users.UpdateSignature(currentUser.ID, signature); err != nil {
+		failKey(c, http.StatusInternalServerError, "signature_update_failed", "保存签名失败: %v", err)
+		return
+	}
+	currentUser.Signature = signature
 	noContent(c)
 }
 

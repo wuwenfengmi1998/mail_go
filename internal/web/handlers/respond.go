@@ -86,6 +86,7 @@ type userDTO struct {
 	IsAdmin            bool             `json:"is_admin"`
 	MustChangePassword bool             `json:"must_change_password"`
 	Language           string           `json:"language"`
+	Signature          string           `json:"signature"`
 	CreatedAt          time.Time        `json:"created_at"`
 }
 
@@ -104,8 +105,17 @@ func toUserDTO(user *db.User) userDTO {
 		IsAdmin:            user.IsAdmin,
 		MustChangePassword: user.MustChangePassword,
 		Language:           user.Language,
+		Signature:          user.Signature,
 		CreatedAt:          user.CreatedAt,
 	}
+}
+
+// toAdminUserDTO 输出管理端用户结构：不携带可能内嵌图片的签名，
+// 避免用户列表响应体积随签名增大。
+func toAdminUserDTO(user *db.User) userDTO {
+	dto := toUserDTO(user)
+	dto.Signature = ""
+	return dto
 }
 
 type domainDTO struct {

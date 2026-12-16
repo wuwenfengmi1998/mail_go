@@ -58,6 +58,13 @@ export function updateLanguage(language: string): Promise<void> {
   })
 }
 
+export function updateSignature(signature: string): Promise<void> {
+  return request<void>('/me/signature', {
+    method: 'PUT',
+    body: JSON.stringify({ signature }),
+  })
+}
+
 export interface ForwardingRuleInput {
   match_subject: string
   recipients: string[]

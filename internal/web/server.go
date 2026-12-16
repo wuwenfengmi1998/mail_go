@@ -216,6 +216,7 @@ func (ws *WebServer) registerRoutes() {
 		authed.GET("/events", eventHandler.Stream)
 		authed.PUT("/me/password", authHandler.UpdatePassword)
 		authed.PUT("/me/language", authHandler.UpdateLanguage)
+		authed.PUT("/me/signature", authHandler.UpdateSignature)
 		authed.GET("/me/forwarding-rules", forwardingHandler.List)
 		authed.PUT("/me/forwarding-rules", forwardingHandler.Replace)
 		authed.GET("/me/auto-reply-rules", autoReplyHandler.List)

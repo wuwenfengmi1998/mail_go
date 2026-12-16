@@ -8,6 +8,7 @@ import UserAvatar from '@/components/common/UserAvatar.vue'
 import MailLayout from '@/components/layout/MailLayout.vue'
 import AutoReplyRules from '@/components/settings/AutoReplyRules.vue'
 import AutoClassifyRules from '@/components/settings/AutoClassifyRules.vue'
+import EmailSignature from '@/components/settings/EmailSignature.vue'
 import ForwardingRules from '@/components/settings/ForwardingRules.vue'
 import { applyUserLanguage, setLocale } from '@/i18n'
 import { useAuthStore } from '@/stores/auth'
@@ -149,6 +150,8 @@ async function changePassword() {
           </button>
         </div>
       </section>
+
+      <EmailSignature />
 
       <ForwardingRules />
 

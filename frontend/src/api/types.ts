@@ -47,6 +47,7 @@ export interface User {
   is_admin: boolean
   must_change_password: boolean
   language: string
+  signature: string
   created_at: string
 }
 

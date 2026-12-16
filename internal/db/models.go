@@ -20,7 +20,9 @@ type User struct {
 	MustChangePassword bool `gorm:"default:false" json:"-"`
 	// Language 界面语言偏好：auto（跟随浏览器 Accept-Language）| en | zh | ja。
 	// 默认 auto，浏览器语言无法识别时回退英语。
-	Language  string    `gorm:"size:8;default:auto" json:"language"`
+	Language string `gorm:"size:8;default:auto" json:"language"`
+	// Signature 邮件签名（Quill 富文本 HTML），新建邮件时自动插入正文底部。
+	Signature string    `gorm:"type:mediumtext" json:"signature"`
 	CreatedAt time.Time `json:"created_at"`
 	UpdatedAt time.Time `json:"updated_at"`
 }

@@ -503,7 +503,7 @@ func (h *AdminHandler) ListUsers(c *gin.Context) {
 	}
 	items := make([]userDTO, 0, len(users))
 	for i := range users {
-		items = append(items, toUserDTO(&users[i]))
+		items = append(items, toAdminUserDTO(&users[i]))
 	}
 	ok(c, paginated(items, total, page, size))
 }
@@ -519,7 +519,7 @@ func (h *AdminHandler) GetUser(c *gin.Context) {
 		failKey(c, http.StatusNotFound, "user_not_found", "用户不存在")
 		return
 	}
-	ok(c, toUserDTO(user))
+	ok(c, toAdminUserDTO(user))
 }
 
 type userPayload struct {
@@ -578,7 +578,7 @@ func (h *AdminHandler) CreateUser(c *gin.Context) {
 		failKey(c, http.StatusBadRequest, "create_user_failed", "创建用户失败: %v", err)
 		return
 	}
-	created(c, toUserDTO(user))
+	created(c, toAdminUserDTO(user))
 }
 
 // UpdateUser updates an existing mailbox user.
@@ -648,10 +648,10 @@ func (h *AdminHandler) UpdateUser(c *gin.Context) {
 	// 重新读取以带回 Domain 关联
 	updated, err := h.stores.Users.GetByID(id)
 	if err != nil {
-		ok(c, toUserDTO(user))
+		ok(c, toAdminUserDTO(user))
 		return
 	}
-	ok(c, toUserDTO(updated))
+	ok(c, toAdminUserDTO(updated))
 }
 
 // DeleteUser removes a user by ID.
