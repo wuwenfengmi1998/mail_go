@@ -106,6 +106,8 @@ const moveBusy = ref(false)
 const moveError = ref('')
 
 let loadRequest = 0
+let liveTimer: ReturnType<typeof setTimeout> | undefined
+let filterTimer: ReturnType<typeof setTimeout> | undefined
 
 // silent 用于 SSE 触发的后台刷新：不显示骨架屏。
 async function load(silent = false) {
@@ -175,9 +177,6 @@ watch(
   },
   { immediate: true },
 )
-
-let liveTimer: ReturnType<typeof setTimeout> | undefined
-let filterTimer: ReturnType<typeof setTimeout> | undefined
 
 // SSE 事件到达后静默刷新当前列表；防抖合并短时间内的多条事件。
 watch(

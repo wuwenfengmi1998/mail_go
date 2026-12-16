@@ -14,13 +14,18 @@ import (
 
 // AvatarHandler 处理外部头像配置管理与服务器代理加载。
 type AvatarHandler struct {
-	stores  *store.Stores
-	fetcher *avatar.Fetcher
+	stores   *store.Stores
+	fetcher  *avatar.Fetcher
+	fallback *avatar.FallbackGenerator
 }
 
 // NewAvatarHandler creates a new AvatarHandler.
 func NewAvatarHandler(stores *store.Stores) *AvatarHandler {
-	return &AvatarHandler{stores: stores, fetcher: avatar.NewFetcher()}
+	return &AvatarHandler{
+		stores:   stores,
+		fetcher:  avatar.NewFetcher(),
+		fallback: avatar.NewFallbackGenerator(),
+	}
 }
 
 type avatarSettingsDTO struct {
@@ -116,8 +121,12 @@ func (h *AvatarHandler) Proxy(c *gin.Context) {
 	}
 	image, err := h.fetcher.Fetch(c.Request.Context(), upstream)
 	if err != nil {
-		failKey(c, http.StatusBadGateway, "avatar_fetch_failed", "获取外部头像失败")
-		return
+		generated, genErr := h.fallback.Image(email, size)
+		if genErr != nil {
+			failKey(c, http.StatusBadGateway, "avatar_generate_failed", "生成默认头像失败: %v", genErr)
+			return
+		}
+		image = generated
 	}
 	c.Header("Cache-Control", "private, max-age=86400")
 	c.Header("X-Content-Type-Options", "nosniff")

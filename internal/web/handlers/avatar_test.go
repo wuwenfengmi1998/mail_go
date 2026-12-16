@@ -198,6 +198,80 @@ func TestAvatarProxy(t *testing.T) {
 	}
 }
 
+func TestAvatarProxyFallbackWhenMissing(t *testing.T) {
+	avatarHandler, _, stores := newAvatarTestPlatform(t)
+	r := newAvatarTestRouter(avatarHandler)
+
+	var hits int32
+	upstream := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, req *http.Request) {
+		atomic.AddInt32(&hits, 1)
+		w.WriteHeader(http.StatusNotFound)
+	}))
+	defer upstream.Close()
+
+	enabled, proxy := true, true
+	tpl := upstream.URL + "/avatar/{hash}?s={size}"
+	if _, err := stores.Avatar.UpdateSettings(&enabled, &tpl, &proxy); err != nil {
+		t.Fatal(err)
+	}
+
+	var firstBody []byte
+	for i := 0; i < 2; i++ {
+		w := sendJSON(r, http.MethodGet, "/api/avatar?email=none@example.com&size=48", "")
+		if w.Code != http.StatusOK {
+			t.Fatalf("fallback status = %d body=%s", w.Code, w.Body.String())
+		}
+		if ct := w.Header().Get("Content-Type"); ct != "image/png" {
+			t.Fatalf("fallback content type = %q, want image/png", ct)
+		}
+		if !strings.Contains(w.Header().Get("Cache-Control"), "private") {
+			t.Fatalf("fallback cache-control = %q", w.Header().Get("Cache-Control"))
+		}
+		decoded, err := png.Decode(bytes.NewReader(w.Body.Bytes()))
+		if err != nil {
+			t.Fatalf("decode fallback png: %v", err)
+		}
+		if bounds := decoded.Bounds(); bounds.Dx() != 48 || bounds.Dy() != 48 {
+			t.Fatalf("fallback bounds = %v, want 48x48", bounds)
+		}
+		if i == 0 {
+			firstBody = append([]byte(nil), w.Body.Bytes()...)
+		} else if !bytes.Equal(firstBody, w.Body.Bytes()) {
+			t.Fatal("fallback avatar should be deterministic")
+		}
+	}
+	if got := atomic.LoadInt32(&hits); got != 1 {
+		t.Fatalf("upstream hits = %d, want 1 (404 should be negatively cached)", got)
+	}
+}
+
+func TestAvatarProxyFallbackWhenUpstreamFails(t *testing.T) {
+	avatarHandler, _, stores := newAvatarTestPlatform(t)
+	r := newAvatarTestRouter(avatarHandler)
+
+	upstream := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, req *http.Request) {
+		w.WriteHeader(http.StatusInternalServerError)
+	}))
+	defer upstream.Close()
+
+	enabled, proxy := true, true
+	tpl := upstream.URL + "/avatar/{hash}?s={size}"
+	if _, err := stores.Avatar.UpdateSettings(&enabled, &tpl, &proxy); err != nil {
+		t.Fatal(err)
+	}
+
+	w := sendJSON(r, http.MethodGet, "/api/avatar?email=user@example.com&size=64", "")
+	if w.Code != http.StatusOK {
+		t.Fatalf("fallback status = %d body=%s", w.Code, w.Body.String())
+	}
+	if ct := w.Header().Get("Content-Type"); ct != "image/png" {
+		t.Fatalf("fallback content type = %q, want image/png", ct)
+	}
+	if _, err := png.Decode(bytes.NewReader(w.Body.Bytes())); err != nil {
+		t.Fatalf("decode fallback png: %v", err)
+	}
+}
+
 func TestAvatarProxyDisabledWhenMasterOff(t *testing.T) {
 	avatarHandler, _, stores := newAvatarTestPlatform(t)
 	r := newAvatarTestRouter(avatarHandler)

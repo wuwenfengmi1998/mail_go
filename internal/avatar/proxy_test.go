@@ -3,6 +3,7 @@ package avatar
 import (
 	"bytes"
 	"context"
+	"errors"
 	"image"
 	"image/color"
 	"image/png"
@@ -88,6 +89,36 @@ func TestFetcherRejectsNonImageAndLarge(t *testing.T) {
 	defer failSrv.Close()
 	if _, err := f.Fetch(context.Background(), failSrv.URL); err == nil {
 		t.Fatal("non-200 response should fail")
+	}
+}
+
+func TestFetcherCachesNotFoundAndFailure(t *testing.T) {
+	var notFoundHits, failureHits int32
+	notFound := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		atomic.AddInt32(&notFoundHits, 1)
+		w.WriteHeader(http.StatusNotFound)
+	}))
+	defer notFound.Close()
+	failure := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		atomic.AddInt32(&failureHits, 1)
+		w.WriteHeader(http.StatusBadGateway)
+	}))
+	defer failure.Close()
+
+	f := NewFetcher()
+	for i := 0; i < 2; i++ {
+		if _, err := f.Fetch(context.Background(), notFound.URL); !errors.Is(err, ErrNotFound) {
+			t.Fatalf("not found fetch error = %v, want ErrNotFound", err)
+		}
+		if _, err := f.Fetch(context.Background(), failure.URL); err == nil {
+			t.Fatal("failure fetch should return error")
+		}
+	}
+	if got := atomic.LoadInt32(&notFoundHits); got != 1 {
+		t.Fatalf("not found upstream hits = %d, want 1", got)
+	}
+	if got := atomic.LoadInt32(&failureHits); got != 1 {
+		t.Fatalf("failure upstream hits = %d, want 1", got)
 	}
 }
 

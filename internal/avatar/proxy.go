@@ -18,13 +18,22 @@ const (
 	FetchTimeout = 5 * time.Second
 	// CacheTTL 是内存缓存的默认有效期。
 	CacheTTL = 24 * time.Hour
+	// NotFoundCacheTTL 是上游返回 404 时的负缓存有效期，避免无头像邮箱重复请求上游。
+	NotFoundCacheTTL = 6 * time.Hour
+	// FailureCacheTTL 是其他抓取失败的负缓存有效期，用于快速降级到后台生成头像。
+	FailureCacheTTL = 30 * time.Second
 	// maxCacheEntries 是内存缓存的最大条目数。
 	maxCacheEntries = 512
 	// maxCacheBytes 是内存缓存的最大总字节数（32 MiB）。
 	maxCacheBytes = 32 << 20
+	// maxFailureEntries 是负缓存的最大条目数。
+	maxFailureEntries = 512
 	// maxRedirects 是允许跟随的最大重定向次数。
 	maxRedirects = 3
 )
+
+// ErrNotFound 表示上游明确返回 404（邮箱未注册头像）。
+var ErrNotFound = errors.New("avatar not found")
 
 // allowedImageTypes 是允许代理转发并缓存的位图类型（不含 SVG，
 // 避免同源返回可包含脚本的 XML 内容）。
@@ -49,12 +58,18 @@ type cacheEntry struct {
 	expiresAt time.Time
 }
 
+type failureEntry struct {
+	err       error
+	expiresAt time.Time
+}
+
 // Fetcher 负责拉取上游头像图片并做带容量上限的内存缓存。
 type Fetcher struct {
 	client *http.Client
 
 	mu         sync.Mutex
 	cache      map[string]cacheEntry
+	failures   map[string]failureEntry
 	totalBytes int
 	now        func() time.Time
 }
@@ -74,8 +89,9 @@ func NewFetcher() *Fetcher {
 				return nil
 			},
 		},
-		cache: make(map[string]cacheEntry),
-		now:   time.Now,
+		cache:    make(map[string]cacheEntry),
+		failures: make(map[string]failureEntry),
+		now:      time.Now,
 	}
 }
 
@@ -96,6 +112,16 @@ func (f *Fetcher) Fetch(ctx context.Context, upstream string) (*CachedImage, err
 	if cached, ok := f.getCache(upstream, now); ok {
 		return &cached, nil
 	}
+	if cachedErr := f.getFailure(upstream, now); cachedErr != nil {
+		return nil, cachedErr
+	}
+
+	fail := func(err error) (*CachedImage, error) {
+		if ctx.Err() == nil {
+			f.setFailure(upstream, err, FailureCacheTTL, now)
+		}
+		return nil, err
+	}
 
 	req, err := http.NewRequestWithContext(ctx, http.MethodGet, upstream, nil)
 	if err != nil {
@@ -106,35 +132,79 @@ func (f *Fetcher) Fetch(ctx context.Context, upstream string) (*CachedImage, err
 
 	resp, err := f.client.Do(req)
 	if err != nil {
-		return nil, err
+		return fail(err)
 	}
 	defer resp.Body.Close()
 
 	if resp.StatusCode != http.StatusOK {
-		return nil, fmt.Errorf("avatar upstream status %d", resp.StatusCode)
+		if resp.StatusCode == http.StatusNotFound {
+			notFoundErr := fmt.Errorf("%w: upstream status %d", ErrNotFound, resp.StatusCode)
+			f.setFailure(upstream, notFoundErr, NotFoundCacheTTL, now)
+			return nil, notFoundErr
+		}
+		return fail(fmt.Errorf("avatar upstream status %d", resp.StatusCode))
 	}
 	if resp.ContentLength > MaxImageBytes {
-		return nil, errors.New("avatar response too large")
+		return fail(errors.New("avatar response too large"))
 	}
 	data, err := io.ReadAll(io.LimitReader(resp.Body, MaxImageBytes+1))
 	if err != nil {
-		return nil, err
+		return fail(err)
 	}
 	if len(data) == 0 {
-		return nil, errors.New("empty avatar response")
+		return fail(errors.New("empty avatar response"))
 	}
 	if len(data) > MaxImageBytes {
-		return nil, errors.New("avatar response too large")
+		return fail(errors.New("avatar response too large"))
 	}
 
 	contentType := http.DetectContentType(data)
 	if !allowedImageTypes[contentType] {
-		return nil, fmt.Errorf("unsupported avatar content type %q", contentType)
+		return fail(fmt.Errorf("unsupported avatar content type %q", contentType))
 	}
 
 	image := CachedImage{Data: data, ContentType: contentType}
 	f.putCache(upstream, image, now.Add(CacheTTL))
 	return &image, nil
+}
+
+func (f *Fetcher) getFailure(key string, now time.Time) error {
+	f.mu.Lock()
+	defer f.mu.Unlock()
+	entry, ok := f.failures[key]
+	if !ok {
+		return nil
+	}
+	if !now.Before(entry.expiresAt) {
+		delete(f.failures, key)
+		return nil
+	}
+	return entry.err
+}
+
+func (f *Fetcher) setFailure(key string, err error, ttl time.Duration, now time.Time) {
+	if ttl <= 0 {
+		return
+	}
+	f.mu.Lock()
+	defer f.mu.Unlock()
+	if f.failures == nil {
+		f.failures = make(map[string]failureEntry)
+	}
+	if _, exists := f.failures[key]; !exists && len(f.failures) >= maxFailureEntries {
+		for k, entry := range f.failures {
+			if !now.Before(entry.expiresAt) {
+				delete(f.failures, k)
+			}
+		}
+		for k := range f.failures {
+			if len(f.failures) < maxFailureEntries {
+				break
+			}
+			delete(f.failures, k)
+		}
+	}
+	f.failures[key] = failureEntry{err: err, expiresAt: now.Add(ttl)}
 }
 
 func (f *Fetcher) getCache(key string, now time.Time) (CachedImage, bool) {
