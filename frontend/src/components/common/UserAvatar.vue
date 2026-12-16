@@ -33,6 +33,7 @@ const imageSrc = computed(() => {
     const params = new URLSearchParams({
       email: email.value,
       size: String(props.pixelSize),
+      v: '2',
     })
     return `/api/avatar?${params.toString()}`
   }

@@ -2,12 +2,12 @@ package avatar
 
 import (
 	"bytes"
+	"crypto/md5"
 	"image"
 	"image/color"
 	"image/png"
 	"math"
 	"strconv"
-	"strings"
 	"sync"
 )
 
@@ -16,50 +16,9 @@ const (
 	maxFallbackEntries = 512
 	// maxFallbackBytes 是生成头像内存缓存的最大总字节数（8 MiB）。
 	maxFallbackBytes = 8 << 20
-	// fallbackSupersample 是生成头像的字符掩码超采样倍数（抗锯齿）。
+	// fallbackSupersample 是生成头像的图案掩码超采样倍数（抗锯齿）。
 	fallbackSupersample = 4
 )
-
-// 5x7 点阵字形，仅包含 A-Z、0-9 与问号兜底。
-var fallbackGlyphs = map[byte][7]string{
-	'A': {"01110", "10001", "10001", "11111", "10001", "10001", "10001"},
-	'B': {"11110", "10001", "10001", "11110", "10001", "10001", "11110"},
-	'C': {"01111", "10000", "10000", "10000", "10000", "10000", "01111"},
-	'D': {"11110", "10001", "10001", "10001", "10001", "10001", "11110"},
-	'E': {"11111", "10000", "10000", "11110", "10000", "10000", "11111"},
-	'F': {"11111", "10000", "10000", "11110", "10000", "10000", "10000"},
-	'G': {"01111", "10000", "10000", "10111", "10001", "10001", "01111"},
-	'H': {"10001", "10001", "10001", "11111", "10001", "10001", "10001"},
-	'I': {"11111", "00100", "00100", "00100", "00100", "00100", "11111"},
-	'J': {"00111", "00010", "00010", "00010", "00010", "10010", "01100"},
-	'K': {"10001", "10010", "10100", "11000", "10100", "10010", "10001"},
-	'L': {"10000", "10000", "10000", "10000", "10000", "10000", "11111"},
-	'M': {"10001", "11011", "10101", "10101", "10001", "10001", "10001"},
-	'N': {"10001", "11001", "10101", "10011", "10001", "10001", "10001"},
-	'O': {"01110", "10001", "10001", "10001", "10001", "10001", "01110"},
-	'P': {"11110", "10001", "10001", "11110", "10000", "10000", "10000"},
-	'Q': {"01110", "10001", "10001", "10001", "10101", "10010", "01101"},
-	'R': {"11110", "10001", "10001", "11110", "10100", "10010", "10001"},
-	'S': {"01111", "10000", "10000", "01110", "00001", "00001", "11110"},
-	'T': {"11111", "00100", "00100", "00100", "00100", "00100", "00100"},
-	'U': {"10001", "10001", "10001", "10001", "10001", "10001", "01110"},
-	'V': {"10001", "10001", "10001", "10001", "10001", "01010", "00100"},
-	'W': {"10001", "10001", "10001", "10101", "10101", "11011", "10001"},
-	'X': {"10001", "10001", "01010", "00100", "01010", "10001", "10001"},
-	'Y': {"10001", "10001", "01010", "00100", "00100", "00100", "00100"},
-	'Z': {"11111", "00001", "00010", "00100", "01000", "10000", "11111"},
-	'0': {"01110", "10001", "10011", "10101", "11001", "10001", "01110"},
-	'1': {"00100", "01100", "00100", "00100", "00100", "00100", "01110"},
-	'2': {"01110", "10001", "00001", "00010", "00100", "01000", "11111"},
-	'3': {"11110", "00001", "00001", "01110", "00001", "00001", "11110"},
-	'4': {"00010", "00110", "01010", "10010", "11111", "00010", "00010"},
-	'5': {"11111", "10000", "11110", "00001", "00001", "10001", "01110"},
-	'6': {"00110", "01000", "10000", "11110", "10001", "10001", "01110"},
-	'7': {"11111", "00001", "00010", "00100", "01000", "01000", "01000"},
-	'8': {"01110", "10001", "10001", "01110", "10001", "10001", "01110"},
-	'9': {"01110", "10001", "10001", "01111", "00001", "00010", "01100"},
-	'?': {"01110", "10001", "00001", "00010", "00100", "00000", "00100"},
-}
 
 // FallbackGenerator 生成并缓存确定性的默认头像 PNG。
 type FallbackGenerator struct {
@@ -130,28 +89,27 @@ func renderFallbackPNG(email string, size int) ([]byte, error) {
 	hue := fallbackHue(email)
 	background := hslToRGB(float64(hue), 0.78, 0.92)
 	foreground := hslToRGB(float64(hue), 0.72, 0.36)
-
-	glyph, ok := fallbackGlyphs[fallbackLetter(email)]
-	if !ok {
-		glyph = fallbackGlyphs['?']
-	}
+	pattern := identiconPattern(md5.Sum([]byte(email)))
 
 	hi := size * fallbackSupersample
 	mask := make([]byte, hi*hi)
-	// 7 行字形高度占画布的 56%，12.5% 左右留白。
-	cell := float64(hi) * 0.08
-	x0 := (float64(hi) - 5*cell) / 2
-	y0 := (float64(hi) - 7*cell) / 2
-	for row := 0; row < 7; row++ {
-		line := glyph[row]
-		for col := 0; col < 5; col++ {
-			if line[col] != '1' {
+	// 图案占画布 68%，留白让圆形裁切不会切掉边角方块。
+	gridSpan := float64(hi) * 0.68
+	pitch := gridSpan / 5
+	block := pitch * 0.86
+	x0 := (float64(hi) - gridSpan) / 2
+	y0 := (float64(hi) - gridSpan) / 2
+	for row := 0; row < 5; row++ {
+		for col := 0; col < 3; col++ {
+			if !pattern[row][col] {
 				continue
 			}
-			x1 := int(math.Round(x0 + float64(col)*cell))
-			x2 := int(math.Round(x0 + float64(col+1)*cell))
-			y1 := int(math.Round(y0 + float64(row)*cell))
-			y2 := int(math.Round(y0 + float64(row+1)*cell))
+			left := x0 + float64(col)*pitch + (pitch-block)/2
+			top := y0 + float64(row)*pitch + (pitch-block)/2
+			x1 := int(math.Round(left))
+			x2 := int(math.Round(left + block))
+			y1 := int(math.Round(top))
+			y2 := int(math.Round(top + block))
 			for y := y1; y < y2; y++ {
 				if y < 0 || y >= hi {
 					continue
@@ -163,6 +121,13 @@ func renderFallbackPNG(email string, size int) ([]byte, error) {
 					}
 				}
 			}
+		}
+	}
+	// 直接镜像左半边掩码，保证最终像素严格左右对称。
+	for y := 0; y < hi; y++ {
+		row := mask[y*hi : (y+1)*hi]
+		for x := 0; x < hi/2; x++ {
+			row[hi-1-x] = row[x]
 		}
 	}
 
@@ -196,6 +161,28 @@ func renderFallbackPNG(email string, size int) ([]byte, error) {
 	return buf.Bytes(), nil
 }
 
+// identiconPattern 用哈希前 15 位生成左侧 3 列，并左右镜像为 5x5 对称图案。
+func identiconPattern(digest [16]byte) [5][5]bool {
+	var pattern [5][5]bool
+	filled := false
+	for row := 0; row < 5; row++ {
+		for col := 0; col < 3; col++ {
+			index := row*3 + col
+			on := digest[index/8]&(1<<uint(index%8)) != 0
+			pattern[row][col] = on
+			pattern[row][4-col] = on
+			if on {
+				filled = true
+			}
+		}
+	}
+	// 全空图案没有辨识度，至少点亮中心方块。
+	if !filled {
+		pattern[2][2] = true
+	}
+	return pattern
+}
+
 // fallbackHue 与前端 avatarStyle 的色相算法保持一致。
 func fallbackHue(email string) int {
 	hash := 0
@@ -203,25 +190,6 @@ func fallbackHue(email string) int {
 		hash = (hash*31 + int(char)) % 360
 	}
 	return hash
-}
-
-// fallbackLetter 取邮箱本地部分的第一个 ASCII 字母或数字，否则使用问号。
-func fallbackLetter(email string) byte {
-	local := email
-	if index := strings.IndexByte(local, '@'); index >= 0 {
-		local = local[:index]
-	}
-	for _, char := range local {
-		switch {
-		case char >= 'a' && char <= 'z':
-			return byte(char - 'a' + 'A')
-		case char >= 'A' && char <= 'Z':
-			return byte(char)
-		case char >= '0' && char <= '9':
-			return byte(char)
-		}
-	}
-	return '?'
 }
 
 func hslToRGB(hue, saturation, lightness float64) color.RGBA {

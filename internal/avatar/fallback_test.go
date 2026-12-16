@@ -66,3 +66,46 @@ func TestFallbackGeneratorUnsupportedLocalPart(t *testing.T) {
 		t.Fatalf("bounds = %v, want 32x32", bounds)
 	}
 }
+
+func TestFallbackIdenticonSymmetricAndNonEmpty(t *testing.T) {
+	g := NewFallbackGenerator()
+	image, err := g.Image("user@example.com", 64)
+	if err != nil {
+		t.Fatalf("Image: %v", err)
+	}
+	decoded, err := png.Decode(bytes.NewReader(image.Data))
+	if err != nil {
+		t.Fatalf("decode png: %v", err)
+	}
+	bounds := decoded.Bounds()
+	corner := decoded.At(bounds.Min.X, bounds.Min.Y)
+	colored := 0
+	for y := bounds.Min.Y; y < bounds.Max.Y; y++ {
+		for x := bounds.Min.X; x < bounds.Max.X; x++ {
+			if decoded.At(x, y) != corner {
+				colored++
+			}
+			mirrorX := bounds.Min.X + bounds.Max.X - 1 - x
+			if decoded.At(x, y) != decoded.At(mirrorX, y) {
+				t.Fatalf("avatar not symmetric at (%d,%d) / (%d,%d)", x, y, mirrorX, y)
+			}
+		}
+	}
+	if colored == 0 {
+		t.Fatal("avatar pattern should not be empty")
+	}
+
+	// 全零哈希也要点亮中心方块，避免空白图案。
+	empty := identiconPattern([16]byte{})
+	filled := false
+	for row := 0; row < 5; row++ {
+		for col := 0; col < 5; col++ {
+			if empty[row][col] {
+				filled = true
+			}
+		}
+	}
+	if !filled {
+		t.Fatal("empty digest pattern should still have a filled cell")
+	}
+}
