@@ -699,7 +699,8 @@ export default {
     blue: 'ブルー',
   },
   footer: {
-    copyright: 'MailGo · 軽量メールシステム',
+    brand: 'MailGo',
+    tagline: '軽量メールシステム',
   },
   notFound: {
     title: 'ページが見つかりません',

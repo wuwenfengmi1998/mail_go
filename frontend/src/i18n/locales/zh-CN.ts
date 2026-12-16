@@ -699,7 +699,8 @@ export default {
     blue: '蓝色',
   },
   footer: {
-    copyright: 'MailGo · 轻量邮件系统',
+    brand: 'MailGo',
+    tagline: '轻量邮件系统',
   },
   notFound: {
     title: '页面不存在',

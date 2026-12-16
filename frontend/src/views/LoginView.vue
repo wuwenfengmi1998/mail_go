@@ -4,8 +4,7 @@ import { useI18n } from 'vue-i18n'
 import { useRoute, useRouter, RouterLink } from 'vue-router'
 import { ApiError } from '@/api/http'
 import BrandLogo from '@/components/common/BrandLogo.vue'
-import LanguageSwitcher from '@/components/layout/LanguageSwitcher.vue'
-import ThemeSwitcher from '@/components/layout/ThemeSwitcher.vue'
+import AppFooter from '@/components/layout/AppFooter.vue'
 import { useAuthStore } from '@/stores/auth'
 import { useSiteStore } from '@/stores/site'
 
@@ -235,11 +234,6 @@ void site.load()
       </div>
     </main>
 
-    <footer
-      class="flex flex-wrap items-center justify-center gap-x-5 gap-y-2 border-t border-line px-4 py-3"
-    >
-      <ThemeSwitcher />
-      <LanguageSwitcher />
-    </footer>
+    <AppFooter />
   </div>
 </template>

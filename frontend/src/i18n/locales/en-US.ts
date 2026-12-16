@@ -699,7 +699,8 @@ export default {
     blue: 'Blue',
   },
   footer: {
-    copyright: 'MailGo · Lightweight mail system',
+    brand: 'MailGo',
+    tagline: 'Lightweight mail system',
   },
   notFound: {
     title: 'Page not found',
