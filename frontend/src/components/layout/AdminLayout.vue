@@ -86,6 +86,14 @@ const menuItems: AdminMenuItem[] = [
       'm15 9-6 6',
     ],
   },
+  {
+    name: 'admin-avatar-settings',
+    labelKey: 'admin.nav.avatarSettings',
+    iconPaths: [
+      'M20 21v-2a4 4 0 0 0-4-4H8a4 4 0 0 0-4 4v2',
+      'M12 11a4 4 0 1 0 0-8 4 4 0 0 0 0 8z',
+    ],
+  },
 ]
 
 const COLLAPSED_KEY = 'mailgo-admin-nav-collapsed'

@@ -164,6 +164,11 @@ const router = createRouter({
           name: 'admin-bans',
           component: () => import('@/views/admin/BansView.vue'),
         },
+        {
+          path: 'avatar-settings',
+          name: 'admin-avatar-settings',
+          component: () => import('@/views/admin/AvatarSettingsView.vue'),
+        },
       ],
     },
     {

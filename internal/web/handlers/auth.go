@@ -11,6 +11,7 @@ import (
 
 	"mail_go/config"
 	"mail_go/internal/auth"
+	"mail_go/internal/avatar"
 	"mail_go/internal/db"
 	"mail_go/internal/i18n"
 	"mail_go/internal/store"
@@ -117,14 +118,29 @@ func (h *AuthHandler) setLoginSession(c *gin.Context, user *db.User) error {
 	return nil
 }
 
-// SiteConfig 返回公开的前端配置（应用名、时区、外部登录开关）。
+// SiteConfig 返回公开的前端配置（应用名、时区、外部登录开关、外部头像配置）。
 func (h *AuthHandler) SiteConfig(c *gin.Context) {
+	avatarConfig := gin.H{
+		"enabled":      false,
+		"proxy":        false,
+		"url_template": avatar.DefaultURLTemplate,
+	}
+	if h.stores != nil && h.stores.Avatar != nil {
+		if settings, err := h.stores.Avatar.GetSettings(); err == nil && settings != nil {
+			avatarConfig = gin.H{
+				"enabled":      settings.Enabled,
+				"proxy":        settings.Proxy,
+				"url_template": settings.URLTemplate,
+			}
+		}
+	}
 	ok(c, gin.H{
 		"name":            "MailGo",
 		"timezone":        h.timezone,
 		"oauth2_enabled":  h.authCfg.OAuth2Enabled,
 		"oauth2_provider": h.authCfg.OAuth2Provider,
 		"ldap_enabled":    h.authCfg.LDAPEnabled,
+		"avatar":          avatarConfig,
 	})
 }
 

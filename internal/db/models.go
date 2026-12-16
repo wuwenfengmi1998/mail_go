@@ -392,3 +392,16 @@ type UnmatchedMailboxState struct {
 
 // TableName specifies the table name for UnmatchedMailboxState.
 func (UnmatchedMailboxState) TableName() string { return "unmatched_mailbox_states" }
+
+// AvatarSetting 是外部头像配置的单行记录（ID 恒为 1），保存总开关、
+// URL 模板（默认 Gravatar）与服务器代理开关。
+type AvatarSetting struct {
+	ID          uint      `gorm:"primaryKey" json:"id"`
+	Enabled     bool      `gorm:"not null;default:false" json:"enabled"`
+	URLTemplate string    `gorm:"size:1024;not null" json:"url_template"`
+	Proxy       bool      `gorm:"not null;default:false" json:"proxy"`
+	UpdatedAt   time.Time `json:"updated_at"`
+}
+
+// TableName specifies the table name for AvatarSetting.
+func (AvatarSetting) TableName() string { return "avatar_settings" }

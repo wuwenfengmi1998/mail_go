@@ -2,6 +2,7 @@ import { request, requestBlob } from './http'
 import type {
   AdminAttachment,
   AdminDashboard,
+  AvatarSettings,
   BanItem,
   ConnectionsPage,
   DnsHints,
@@ -269,4 +270,19 @@ export function updateUnmatchedSettings(payload: {
 
 export function downloadUnmatchedAttachment(id: number): Promise<Blob> {
   return requestBlob(`/admin/unmatched-mail-attachments/${id}`)
+}
+
+export function getAvatarSettings(): Promise<AvatarSettings> {
+  return request<AvatarSettings>('/admin/avatar-settings')
+}
+
+export function updateAvatarSettings(payload: {
+  enabled?: boolean
+  url_template?: string
+  proxy?: boolean
+}): Promise<AvatarSettings> {
+  return request<AvatarSettings>('/admin/avatar-settings', {
+    method: 'PUT',
+    body: JSON.stringify(payload),
+  })
 }

@@ -1,9 +1,22 @@
+export interface AvatarConfig {
+  enabled: boolean
+  proxy: boolean
+  url_template: string
+}
+
 export interface SiteConfig {
   name: string
   timezone: string
   oauth2_enabled: boolean
   oauth2_provider: string
   ldap_enabled: boolean
+  avatar: AvatarConfig
+}
+
+export interface AvatarSettings {
+  enabled: boolean
+  url_template: string
+  proxy: boolean
 }
 
 export interface DomainInfo {

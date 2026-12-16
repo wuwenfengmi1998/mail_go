@@ -437,6 +437,22 @@ var en = map[string]string{
 	"密码长度至少为 8 个字符":            "Password must be at least 8 characters",
 	"用户名格式无效（仅限字母、数字与 . _ -）":  "Invalid username (letters, digits, dot, underscore and hyphen only)",
 	"域名格式无效":                   "Invalid domain name format",
+
+	// ---------- 外部头像配置（avatar.go） ----------
+	"加载外部头像设置失败: %v":         "Failed to load external avatar settings: %v",
+	"更新外部头像设置失败: %v":         "Failed to update external avatar settings: %v",
+	"外部头像代理未启用":              "External avatar proxy is not enabled",
+	"外部头像 URL 模板无效":          "Invalid external avatar URL template",
+	"外部头像 URL 配置无效":          "Invalid external avatar URL configuration",
+	"获取外部头像失败":               "Failed to fetch external avatar",
+	"URL 模板不能为空":              "URL template cannot be empty",
+	"URL 模板过长（最多 %d 个字符）":     "URL template is too long (maximum %d characters)",
+	"URL 模板不能包含控制字符":          "URL template cannot contain control characters",
+	"URL 模板必须包含 {hash} 或 {email} 占位符": "URL template must contain a {hash} or {email} placeholder",
+	"URL 模板无效: %v":             "Invalid URL template: %v",
+	"URL 模板仅支持 http 或 https 协议": "URL template only supports http or https",
+	"URL 模板缺少主机名":             "URL template is missing a host name",
+	"缺少要更新的设置项":              "No settings to update",
 }
 
 // ja 日文目录：key 为界面中的原始中文字符串；缺译回退英文目录。
@@ -875,4 +891,20 @@ var ja = map[string]string{
 	"密码长度至少为 8 个字符":            "パスワードは8文字以上で入力してください",
 	"用户名格式无效（仅限字母、数字与 . _ -）":  "ユーザー名の形式が無効です（英数字と . _ - のみ使用できます）",
 	"域名格式无效":                   "ドメイン名の形式が無効です",
+
+	// ---------- 外部アバター設定（avatar.go） ----------
+	"加载外部头像设置失败: %v":         "外部アバター設定の読み込みに失敗しました: %v",
+	"更新外部头像设置失败: %v":         "外部アバター設定の更新に失敗しました: %v",
+	"外部头像代理未启用":              "外部アバタープロキシは有効になっていません",
+	"外部头像 URL 模板无效":          "外部アバター URL テンプレートが無効です",
+	"外部头像 URL 配置无效":          "外部アバター URL の設定が無効です",
+	"获取外部头像失败":               "外部アバターの取得に失敗しました",
+	"URL 模板不能为空":              "URL テンプレートは空にできません",
+	"URL 模板过长（最多 %d 个字符）":     "URL テンプレートが長すぎます（最大 %d 文字）",
+	"URL 模板不能包含控制字符":          "URL テンプレートに制御文字は使用できません",
+	"URL 模板必须包含 {hash} 或 {email} 占位符": "URL テンプレートには {hash} または {email} のプレースホルダーが必要です",
+	"URL 模板无效: %v":             "URL テンプレートが無効です: %v",
+	"URL 模板仅支持 http 或 https 协议": "URL テンプレートは http または https のみサポートします",
+	"URL 模板缺少主机名":             "URL テンプレートにホスト名がありません",
+	"缺少要更新的设置项":              "更新する設定項目がありません",
 }

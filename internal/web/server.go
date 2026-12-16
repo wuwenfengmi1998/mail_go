@@ -175,6 +175,7 @@ func (ws *WebServer) registerRoutes() {
 	autoReplyHandler := handlers.NewAutoReplyHandler(ws.stores, webTZ)
 	autoClassifyHandler := handlers.NewAutoClassifyHandler(ws.stores)
 	eventHandler := handlers.NewEventHandler(ws.eventHub)
+	avatarHandler := handlers.NewAvatarHandler(ws.stores)
 	adminHandler := handlers.NewAdminHandler(ws.stores, ws.storage, filepath.Join(ws.storageCfg.BaseDir, "tls", "domains"), ws.caddyDataDir, ws.outbound, ws.cfg.ProtocolLogKeepDays, ws.hub, webTZ)
 
 	ws.engine.Use(middleware.SecurityHeaders())
@@ -240,6 +241,7 @@ func (ws *WebServer) registerRoutes() {
 		authed.POST("/messages", mailHandler.DoSend)
 		authed.GET("/attachments/:id", mailHandler.DownloadAttachment)
 		authed.GET("/attachments/:id/preview", mailHandler.PreviewAttachment)
+		authed.GET("/avatar", avatarHandler.Proxy)
 
 		admin := authed.Group("/admin")
 		admin.Use(middleware.AdminMiddleware())
@@ -289,6 +291,9 @@ func (ws *WebServer) registerRoutes() {
 
 			admin.GET("/connections", adminHandler.ListConnections)
 			admin.POST("/connections/:id/disconnect", adminHandler.DisconnectConnection)
+
+			admin.GET("/avatar-settings", avatarHandler.GetSettings)
+			admin.PUT("/avatar-settings", avatarHandler.UpdateSettings)
 		}
 	}
 

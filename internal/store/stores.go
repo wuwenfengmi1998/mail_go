@@ -25,6 +25,7 @@ type Stores struct {
 	AutoClassify AutoClassifyStore
 	WebSessions  WebSessionStore
 	Unmatched    UnmatchedMailStore
+	Avatar       AvatarStore
 }
 
 // NewStores creates a new Stores instance with all GORM-backed implementations.
@@ -45,6 +46,7 @@ func NewStores(database *gorm.DB) *Stores {
 		AutoClassify: newAutoClassifyStore(database),
 		WebSessions:  newWebSessionStore(database),
 		Unmatched:    newUnmatchedMailStore(database),
+		Avatar:       newAvatarStore(database),
 	}
 }
 
@@ -64,3 +66,4 @@ var _ = db.WebSession{}
 var _ = db.UnmatchedMessage{}
 var _ = db.UnmatchedAttachment{}
 var _ = db.UnmatchedMailboxState{}
+var _ = db.AvatarSetting{}

@@ -64,7 +64,7 @@ func InitDB(cfg config.DatabaseConfig, storageCfg config.StorageConfig) (*gorm.D
 	dropLegacyBanIndex(db)
 
 	// Auto-migrate all models
-	if err := db.AutoMigrate(&User{}, &Domain{}, &Message{}, &Attachment{}, &BanEntry{}, &OutboundMessage{}, &ProtocolLog{}, &MailboxState{}, &Mailbox{}, &ForwardingRule{}, &AutoReplyRule{}, &AutoClassifyRule{}, &WebSession{}, &UnmatchedMessage{}, &UnmatchedAttachment{}, &UnmatchedMailboxState{}); err != nil {
+	if err := db.AutoMigrate(&User{}, &Domain{}, &Message{}, &Attachment{}, &BanEntry{}, &OutboundMessage{}, &ProtocolLog{}, &MailboxState{}, &Mailbox{}, &ForwardingRule{}, &AutoReplyRule{}, &AutoClassifyRule{}, &WebSession{}, &UnmatchedMessage{}, &UnmatchedAttachment{}, &UnmatchedMailboxState{}, &AvatarSetting{}); err != nil {
 		return nil, fmt.Errorf("数据库迁移失败: %w", err)
 	}
 
