@@ -3,6 +3,7 @@ import { computed, onMounted, ref } from 'vue'
 import { useI18n } from 'vue-i18n'
 import { useRoute, useRouter } from 'vue-router'
 import Quill from 'quill'
+import { BlockEmbed } from 'quill/blots/block'
 import 'quill/dist/quill.snow.css'
 import { getMessage, sendMessage } from '@/api/mail'
 import type { MessageDetail } from '@/api/types'
@@ -13,6 +14,21 @@ import MailReplyChainCard from '@/components/mail/MailReplyChainCard.vue'
 import { useAuthStore } from '@/stores/auth'
 import { useFoldersStore } from '@/stores/folders'
 import { formatBytes } from '@/utils/format'
+
+class DividerBlot extends BlockEmbed {
+  static blotName = 'divider'
+  static tagName = 'hr'
+
+  static value() {
+    return true
+  }
+
+  static formats() {
+    return {}
+  }
+}
+
+Quill.register(DividerBlot)
 
 const { t } = useI18n()
 const route = useRoute()
@@ -75,7 +91,7 @@ function insertSignature() {
   if (!quill || !signature) {
     return
   }
-  quill.clipboard.dangerouslyPasteHTML(`<p><br></p>${signature}`)
+  quill.clipboard.dangerouslyPasteHTML(`<p><br></p><hr>${signature}`)
   quill.setSelection(0, 0, 'silent')
 }
 
