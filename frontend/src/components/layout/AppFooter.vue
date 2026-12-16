@@ -4,7 +4,7 @@ import LanguageSwitcher from '@/components/layout/LanguageSwitcher.vue'
 import ThemeSwitcher from '@/components/layout/ThemeSwitcher.vue'
 
 const { t } = useI18n()
-const projectURL = 'https://github.com/wuwenfengmi1998/mailgo'
+const projectURL = 'https://github.com/wuwenfengmi1998/mailgo-server'
 </script>
 
 <template>
