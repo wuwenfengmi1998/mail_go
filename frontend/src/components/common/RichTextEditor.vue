@@ -68,45 +68,43 @@ async function processImageFile(file: File): Promise<string> {
     return dataUrl
   }
 
-  const objectUrl = URL.createObjectURL(file)
-  try {
-    const image = await loadImage(objectUrl)
-    let scale = Math.min(
-      1,
-      MAX_IMAGE_WIDTH / Math.max(1, image.naturalWidth),
-      MAX_IMAGE_HEIGHT / Math.max(1, image.naturalHeight),
-    )
-    let forceJpeg = false
-    for (let attempt = 0; attempt < 4; attempt++) {
-      const width = Math.max(1, Math.round(image.naturalWidth * scale))
-      const height = Math.max(1, Math.round(image.naturalHeight * scale))
-      const canvas = document.createElement('canvas')
-      canvas.width = width
-      canvas.height = height
-      const context = canvas.getContext('2d')
-      if (!context) {
-        throw new Error(t('common.imageReadFailed'))
-      }
-      const usePng = file.type === 'image/png' && !forceJpeg
-      if (!usePng) {
-        context.fillStyle = '#ffffff'
-        context.fillRect(0, 0, width, height)
-      }
-      context.drawImage(image, 0, 0, width, height)
-      const dataUrl = usePng ? canvas.toDataURL('image/png') : canvas.toDataURL('image/jpeg', 0.85)
-      if (dataUrl.length <= MAX_IMAGE_DATA_URL_LENGTH) {
-        return dataUrl
-      }
-      if (usePng) {
-        forceJpeg = true
-      } else {
-        scale *= 0.7
-      }
+  // 使用 data URL 作为图片源：站点 CSP 仅允许 img-src 'self' data: https:，
+  // blob: URL 会被拦截。data URL 同时与最终写入签名的格式一致。
+  const sourceUrl = await readFileAsDataURL(file)
+  const image = await loadImage(sourceUrl)
+  let scale = Math.min(
+    1,
+    MAX_IMAGE_WIDTH / Math.max(1, image.naturalWidth),
+    MAX_IMAGE_HEIGHT / Math.max(1, image.naturalHeight),
+  )
+  let forceJpeg = false
+  for (let attempt = 0; attempt < 4; attempt++) {
+    const width = Math.max(1, Math.round(image.naturalWidth * scale))
+    const height = Math.max(1, Math.round(image.naturalHeight * scale))
+    const canvas = document.createElement('canvas')
+    canvas.width = width
+    canvas.height = height
+    const context = canvas.getContext('2d')
+    if (!context) {
+      throw new Error(t('common.imageReadFailed'))
     }
-    throw new Error(t('common.imageTooLarge'))
-  } finally {
-    URL.revokeObjectURL(objectUrl)
+    const usePng = file.type === 'image/png' && !forceJpeg
+    if (!usePng) {
+      context.fillStyle = '#ffffff'
+      context.fillRect(0, 0, width, height)
+    }
+    context.drawImage(image, 0, 0, width, height)
+    const dataUrl = usePng ? canvas.toDataURL('image/png') : canvas.toDataURL('image/jpeg', 0.85)
+    if (dataUrl.length <= MAX_IMAGE_DATA_URL_LENGTH) {
+      return dataUrl
+    }
+    if (usePng) {
+      forceJpeg = true
+    } else {
+      scale *= 0.7
+    }
   }
+  throw new Error(t('common.imageTooLarge'))
 }
 
 async function insertImageFiles(range: { index: number; length: number }, files: File[]) {
