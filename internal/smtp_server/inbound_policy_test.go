@@ -289,6 +289,58 @@ func TestLocalSenderAlignedSPFWithoutDMARCPolicyDelivered(t *testing.T) {
 	}
 }
 
+func TestInboundGB2312DisplayNameDeliveredWithDMARCPass(t *testing.T) {
+	sess, stores, _, user := newUnmatchedTestEnv(t, 1<<20)
+	sess.from = "wuwenfengmi@outlook.com"
+	sess.backend.server.authVerifier = mailauth.New("example.com", time.Second, 5)
+	sess.backend.server.authVerifier.Resolver = staticResolver{txt: map[string][]string{
+		"outlook.com":        {"v=spf1 ip4:203.0.113.20 -all"},
+		"_dmarc.outlook.com": {"v=DMARC1; p=none; sp=quarantine; pct=100"},
+	}}
+	if err := sess.Rcpt("alice@example.com", nil); err != nil {
+		t.Fatalf("Rcpt: %v", err)
+	}
+	raw := []byte("From: =?gb2312?B?zuIgzsS35Q==?= <wuwenfengmi@outlook.com>\r\n" +
+		"To: alice@example.com\r\nSubject: gb2312 from\r\n\r\nhello\r\n")
+	if err := sess.Data(bytes.NewReader(raw)); err != nil {
+		t.Fatalf("Data: %v", err)
+	}
+	inbox, err := stores.Mails.ListAllByUserAndFolder(user.ID, "INBOX")
+	if err != nil || len(inbox) != 1 {
+		t.Fatalf("INBOX=%d err=%v, want 1", len(inbox), err)
+	}
+	if inbox[0].AuthSPF != mailauth.ResultPass || inbox[0].AuthDMARC != mailauth.ResultPass {
+		t.Fatalf("auth = %q/%q, want pass/pass", inbox[0].AuthSPF, inbox[0].AuthDMARC)
+	}
+	if _, total, _ := stores.Unmatched.List(1, 10, store.UnmatchedMessageFilter{}); total != 0 {
+		t.Fatalf("legitimate message captured in debug: %d", total)
+	}
+}
+
+func TestLocalSenderGB2312DisplayNameStillRejected(t *testing.T) {
+	sess, stores, _, user := newUnmatchedTestEnv(t, 1<<20)
+	sess.from = "admin@example.com"
+	enableSpoofResolver(sess)
+	if err := sess.Rcpt("alice@example.com", nil); err != nil {
+		t.Fatalf("Rcpt: %v", err)
+	}
+	raw := []byte("From: =?gb2312?B?zuIgzsS35Q==?= <admin@example.com>\r\n" +
+		"To: alice@example.com\r\nSubject: spoof with gb2312\r\n\r\nspoof\r\n")
+	err := sess.Data(bytes.NewReader(raw))
+	assertSenderPolicyError(t, err, 550, smtp.EnhancedCode{5, 7, 1})
+	if inbox, _ := stores.Mails.ListAllByUserAndFolder(user.ID, "INBOX"); len(inbox) != 0 {
+		t.Fatalf("spoof delivered to INBOX: %d", len(inbox))
+	}
+	items, total, err := stores.Unmatched.List(1, 10, store.UnmatchedMessageFilter{})
+	if err != nil || total != 1 || len(items) != 1 {
+		t.Fatalf("debug total=%d len=%d err=%v, want 1", total, len(items), err)
+	}
+	if items[0].AuthSPF != mailauth.ResultFail || items[0].AuthDMARC != mailauth.ResultFail {
+		t.Fatalf("auth = %q/%q, want fail/fail (From must be parsed, not malformed)",
+			items[0].AuthSPF, items[0].AuthDMARC)
+	}
+}
+
 type tempFailResolver struct{}
 
 func (tempFailResolver) LookupTXT(_ context.Context, name string) ([]string, error) {

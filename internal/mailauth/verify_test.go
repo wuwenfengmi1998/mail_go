@@ -246,6 +246,92 @@ func TestVerifyFromHeaderDomains(t *testing.T) {
 	}
 }
 
+func TestVerifyFromHeaderEncodedDisplayName(t *testing.T) {
+	resolver := newFakeResolver()
+	resolver.txt["outlook.com"] = []string{"v=spf1 ip4:203.0.113.7 -all"}
+	resolver.txt["_dmarc.outlook.com"] = []string{"v=DMARC1; p=none; sp=quarantine; pct=100"}
+
+	v := New("mailgo", time.Second, 5)
+	v.Resolver = resolver
+	// Outlook GB2312 编码显示名“吴 文峰”，曾因 net/mail 不支持 gb2312 被判为畸形 From。
+	raw := testMessage("=?gb2312?B?zuIgzsS35Q==?= <wuwenfengmi@outlook.com>")
+	res := v.Verify(context.Background(), raw, net.ParseIP("203.0.113.7"), "mx.example.com", "wuwenfengmi@outlook.com")
+
+	if res.FromMalformed {
+		t.Fatalf("GB2312 display name marked malformed (detail=%q)", res.Detail)
+	}
+	if len(res.FromDomains) != 1 || res.FromDomains[0] != "outlook.com" || res.FromDomain != "outlook.com" {
+		t.Fatalf("FromDomains=%v FromDomain=%q, want [outlook.com]", res.FromDomains, res.FromDomain)
+	}
+	if res.SPF != ResultPass || res.DMARC != ResultPass || !res.AlignedPass {
+		t.Fatalf("SPF=%q DMARC=%q AlignedPass=%v, want pass/pass/true (detail=%q)",
+			res.SPF, res.DMARC, res.AlignedPass, res.Detail)
+	}
+	if res.DMARCPolicy != "none" {
+		t.Fatalf("DMARCPolicy=%q, want none", res.DMARCPolicy)
+	}
+}
+
+func TestVerifyFromHeaderSupportedCharsets(t *testing.T) {
+	cases := []struct {
+		name string
+		from string
+	}{
+		{"gb2312", "=?gb2312?B?zuIgzsS35Q==?= <alice@example.com>"},
+		{"gbk", "=?gbk?B?zuIgzsS35Q==?= <alice@example.com>"},
+		{"gb18030", "=?gb18030?B?zuIgzsS35Q==?= <alice@example.com>"},
+		{"big5", "=?big5?B?VGVzdCBVc2Vy?= <alice@example.com>"},
+		{"shift_jis", "=?shift_jis?B?VGVzdCBVc2Vy?= <alice@example.com>"},
+		{"iso-2022-jp", "=?iso-2022-jp?B?VGVzdCBVc2Vy?= <alice@example.com>"},
+		{"windows-1252", "=?windows-1252?Q?Andr=E9?= <alice@example.com>"},
+		{"unknown charset fallback", "=?x-unknown-charset?B?VGVzdA==?= <alice@example.com>"},
+	}
+	for _, tc := range cases {
+		t.Run(tc.name, func(t *testing.T) {
+			v := New("mailgo", time.Second, 5)
+			v.Resolver = newFakeResolver()
+			res := v.Verify(context.Background(), testMessage(tc.from), net.ParseIP("203.0.113.7"), "mx.example.com", "alice@example.com")
+			if res.FromMalformed {
+				t.Fatalf("display name marked malformed (detail=%q)", res.Detail)
+			}
+			if len(res.FromDomains) != 1 || res.FromDomains[0] != "example.com" {
+				t.Fatalf("FromDomains=%v, want [example.com]", res.FromDomains)
+			}
+		})
+	}
+}
+
+func TestVerifyFromHeaderEncodedDisplayNameStructure(t *testing.T) {
+	v := New("mailgo", time.Second, 5)
+	v.Resolver = newFakeResolver()
+
+	// 显示名解码后包含逗号或尖括号，也不能改变地址列表结构。
+	for _, from := range []string{
+		"=?utf-8?Q?Foo=2C_Bar?= <alice@example.com>",
+		"=?utf-8?Q?=3Cbob=40other.test=3E?= <alice@example.com>",
+	} {
+		res := v.Verify(context.Background(), testMessage(from), net.ParseIP("203.0.113.7"), "mx.example.com", "alice@example.com")
+		if res.FromMalformed {
+			t.Fatalf("%q marked malformed (detail=%q)", from, res.Detail)
+		}
+		if len(res.FromDomains) != 1 || res.FromDomains[0] != "example.com" {
+			t.Fatalf("%q: FromDomains=%v, want [example.com]", from, res.FromDomains)
+		}
+	}
+
+	multiple := "=?gb2312?B?zuIgzsS35Q==?= <alice@example.com>, =?utf-8?B?5byg5LiJ?= <bob@other.test>"
+	res := v.Verify(context.Background(), testMessage(multiple), net.ParseIP("203.0.113.7"), "mx.example.com", "alice@example.com")
+	if res.FromMalformed {
+		t.Fatalf("well-formed multiple From with encoded names marked malformed (detail=%q)", res.Detail)
+	}
+	if len(res.FromDomains) != 2 || res.FromDomains[0] != "example.com" || res.FromDomains[1] != "other.test" {
+		t.Fatalf("FromDomains=%v, want [example.com other.test]", res.FromDomains)
+	}
+	if res.DMARC != ResultPermError || res.AlignedPass {
+		t.Fatalf("DMARC=%q AlignedPass=%v, want permerror/false", res.DMARC, res.AlignedPass)
+	}
+}
+
 func TestVerifyDMARCRelaxedAlignment(t *testing.T) {
 	privPEM, pubPEM, err := dkimgen.GenerateKeyPair()
 	if err != nil {

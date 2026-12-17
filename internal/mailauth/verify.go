@@ -12,6 +12,8 @@ import (
 	"strings"
 	"time"
 
+	"mail_go/internal/mailutil"
+
 	"blitiri.com.ar/go/spf"
 	"github.com/emersion/go-msgauth/authres"
 	"github.com/emersion/go-msgauth/dkim"
@@ -426,6 +428,8 @@ func organizationalDomain(domain string) string {
 
 // fromHeaderDomains 返回 From 头中全部邮箱地址的规范化域名。任何部分无法
 // 解析都整体返回错误，避免策略判断与邮件展示使用不同的宽松解析结果。
+// 地址解析器注入支持常见字符集的 RFC 2047 解码器，避免 GB2312 等编码的
+// 显示名被误判为畸形 From 头；结构校验（多地址、重复头、无效域名）保持严格。
 func fromHeaderDomains(raw []byte) ([]string, error) {
 	msg, err := netmail.ReadMessage(bytes.NewReader(raw))
 	if err != nil {
@@ -442,7 +446,8 @@ func fromHeaderDomains(raw []byte) ([]string, error) {
 	if value == "" {
 		return nil, errors.New("missing From header")
 	}
-	addrs, err := netmail.ParseAddressList(value)
+	parser := netmail.AddressParser{WordDecoder: mailutil.NewWordDecoder()}
+	addrs, err := parser.ParseList(value)
 	if err != nil || len(addrs) == 0 {
 		return nil, errors.New("invalid From header")
 	}

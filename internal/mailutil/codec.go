@@ -47,18 +47,26 @@ func DecodeCharset(buf []byte, charset string) string {
 	return string(decoded)
 }
 
-// DecodeRFC2047 解码邮件头中的 RFC 2047 encoded-word。
-func DecodeRFC2047(value string) string {
-	decoder := mime.WordDecoder{
+// NewWordDecoder 创建支持常见邮件字符集的 RFC 2047 解码器，供邮件头解析器
+// （如 mime.WordDecoder、net/mail.AddressParser）复用。字符集映射与
+// DecodeCharset 一致（gb2312/gbk/gb18030/big5/iso-8859-x 等）；无法识别或
+// 无法解码的显示名降级为替换字符，避免显示名问题导致整个地址头解析失败。
+func NewWordDecoder() *mime.WordDecoder {
+	return &mime.WordDecoder{
 		CharsetReader: func(charset string, input io.Reader) (io.Reader, error) {
 			data, err := io.ReadAll(input)
 			if err != nil {
 				return nil, err
 			}
-			return strings.NewReader(DecodeCharset(data, charset)), nil
+			decoded := DecodeCharset(data, charset)
+			return strings.NewReader(strings.ToValidUTF8(decoded, "\uFFFD")), nil
 		},
 	}
-	decoded, err := decoder.DecodeHeader(value)
+}
+
+// DecodeRFC2047 解码邮件头中的 RFC 2047 encoded-word。
+func DecodeRFC2047(value string) string {
+	decoded, err := NewWordDecoder().DecodeHeader(value)
 	if err != nil {
 		return value
 	}
