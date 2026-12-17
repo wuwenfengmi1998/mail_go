@@ -2,9 +2,10 @@
 import { computed, reactive, ref, watch } from 'vue'
 import { useI18n } from 'vue-i18n'
 import { createEvent, deleteEvent, updateEvent } from '@/api/calendar'
-import type { CalendarEvent, CalendarEventInput } from '@/api/types'
+import type { CalendarEvent, CalendarEventInput, CalendarEventMutation } from '@/api/types'
 import ConfirmDialog from '@/components/common/ConfirmDialog.vue'
 import DateRangePicker from '@/components/calendar/DateRangePicker.vue'
+import RecipientInput from '@/components/mail/RecipientInput.vue'
 import {
   addDaysToDateString,
   combineLocalDate,
@@ -19,7 +20,7 @@ export interface EventPreset {
 }
 
 export interface EventSavedPayload {
-  event: CalendarEvent
+  event: CalendarEventMutation
   previous: CalendarEvent | null
 }
 
@@ -31,7 +32,7 @@ const props = defineProps<{
 
 const emit = defineEmits<{
   (event: 'saved', payload: EventSavedPayload): void
-  (event: 'deleted', deleted: CalendarEvent): void
+  (event: 'deleted', deleted: CalendarEvent, inviteFailed: string[]): void
   (event: 'close'): void
 }>()
 
@@ -48,6 +49,7 @@ const form = reactive({
   title: '',
   description: '',
   location: '',
+  invitees: '',
   allDay: false,
   startDate: '',
   endDate: '',
@@ -119,6 +121,7 @@ function resetForm() {
       title: ev.title || '',
       description: ev.description || '',
       location: ev.location || '',
+      invitees: (ev.attendees ?? []).join(', '),
       allDay: ev.all_day,
       startDate,
       endDate,
@@ -154,6 +157,7 @@ function resetForm() {
     title: '',
     description: '',
     location: '',
+    invitees: '',
     allDay,
     startDate,
     endDate: endDate < startDate ? startDate : endDate,
@@ -197,6 +201,24 @@ function close() {
   emit('close')
 }
 
+function parseInvitees(raw: string): string[] {
+  const seen = new Set<string>()
+  const result: string[] = []
+  for (const part of raw.split(/[,;\n]+/)) {
+    const email = part.trim()
+    if (!email) {
+      continue
+    }
+    const key = email.toLowerCase()
+    if (seen.has(key)) {
+      continue
+    }
+    seen.add(key)
+    result.push(email)
+  }
+  return result
+}
+
 function buildRRule(): string {
   if (form.repeatMode === 'none') {
     return ''
@@ -226,6 +248,7 @@ async function submit() {
     end: '',
     all_day: form.allDay,
     rrule: buildRRule(),
+    attendees: parseInvitees(form.invitees),
   }
   if (form.allDay) {
     if (!form.startDate) {
@@ -281,9 +304,9 @@ async function confirmDelete() {
   deleteError.value = ''
   try {
     const deleted = props.event
-    await deleteEvent(props.event.id)
+    const result = await deleteEvent(props.event.id)
     deleteConfirmOpen.value = false
-    emit('deleted', deleted)
+    emit('deleted', deleted, result?.invite_failed ?? [])
   } catch (err) {
     deleteError.value = err instanceof Error ? err.message : t('common.network')
   } finally {
@@ -340,6 +363,17 @@ async function confirmDelete() {
               type="text"
               :placeholder="t('calendar.placeholders.title')"
               class="h-10 w-full rounded-lg border border-line bg-page px-3 text-sm outline-none focus:border-primary"
+            />
+          </div>
+
+          <div>
+            <label class="mb-1.5 block text-sm text-content-2">{{ t('calendar.invite') }}</label>
+            <RecipientInput
+              v-model="form.invitees"
+              :placeholder="t('calendar.invitePlaceholder')"
+              :aria-label="t('calendar.invite')"
+              input-class="h-10 w-full rounded-lg border border-line bg-page px-3 text-sm outline-none placeholder:text-content-3 focus:border-primary"
+              teleport-dropdown
             />
           </div>
 

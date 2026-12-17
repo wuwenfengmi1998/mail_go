@@ -522,6 +522,225 @@ func BuildReply(inv *Invitation, in ReplyInput) (messageID, raw, text string, er
 	return messageID, b.String(), text, nil
 }
 
+// RequestInput holds the event fields and participants for an organizer-side
+// iMIP REQUEST or CANCEL message.
+type RequestInput struct {
+	Organizer   Address
+	Attendees   []Address
+	UID         string
+	Sequence    int
+	Summary     string
+	Description string
+	Location    string
+	Start       string
+	End         string
+	AllDay      bool
+	RRule       string
+}
+
+// BuildRequest builds an RFC 5546 METHOD:REQUEST invitation/update email.
+func BuildRequest(in RequestInput, to Address) (messageID, raw, text string, err error) {
+	return buildEventMessage(in, to, "REQUEST")
+}
+
+// BuildCancel builds an RFC 5546 METHOD:CANCEL email for an event.
+func BuildCancel(in RequestInput, to Address) (messageID, raw, text string, err error) {
+	return buildEventMessage(in, to, "CANCEL")
+}
+
+func buildEventMessage(in RequestInput, to Address, method string) (messageID, raw, text string, err error) {
+	organizerEmail, err := normalizeCalendarEmail(in.Organizer.Email)
+	if err != nil {
+		return "", "", "", fmt.Errorf("invalid organizer address: %w", err)
+	}
+	in.Organizer.Email = organizerEmail
+	toEmail, err := normalizeCalendarEmail(to.Email)
+	if err != nil {
+		return "", "", "", fmt.Errorf("invalid recipient address: %w", err)
+	}
+	to.Email = toEmail
+	if strings.TrimSpace(in.UID) == "" {
+		return "", "", "", errors.New("missing event UID")
+	}
+	if len(in.Attendees) == 0 {
+		return "", "", "", errors.New("missing attendees")
+	}
+	attendees := make([]Address, 0, len(in.Attendees))
+	for _, att := range in.Attendees {
+		email, err := normalizeCalendarEmail(att.Email)
+		if err != nil {
+			return "", "", "", fmt.Errorf("invalid attendee address %q: %w", att.Email, err)
+		}
+		att.Email = email
+		attendees = append(attendees, att)
+	}
+	if strings.TrimSpace(in.Start) == "" {
+		return "", "", "", errors.New("missing event start")
+	}
+
+	cal := ical.NewCalendar()
+	cal.Props.SetText(ical.PropVersion, "2.0")
+	cal.Props.SetText(ical.PropProductID, "-//MailGo//iMIP Invitation//EN")
+	cal.Props.SetText(ical.PropMethod, method)
+	event := ical.NewEvent()
+	event.Props.SetText(ical.PropUID, strings.TrimSpace(in.UID))
+	seqProp := ical.NewProp(ical.PropSequence)
+	seqProp.Value = strconv.Itoa(in.Sequence)
+	event.Props.Set(seqProp)
+	event.Props.SetDateTime(ical.PropDateTimeStamp, time.Now().UTC())
+
+	organizerProp := ical.NewProp(ical.PropOrganizer)
+	if name := sanitizeParam(in.Organizer.Name); name != "" {
+		organizerProp.Params.Set(ical.ParamCommonName, name)
+	}
+	organizerProp.Value = "mailto:" + in.Organizer.Email
+	event.Props.Set(organizerProp)
+
+	for _, att := range attendees {
+		prop := ical.NewProp(ical.PropAttendee)
+		if name := sanitizeParam(att.Name); name != "" {
+			prop.Params.Set(ical.ParamCommonName, name)
+		}
+		prop.Params.Set(ical.ParamRole, "REQ-PARTICIPANT")
+		if method == "REQUEST" {
+			prop.Params.Set(ical.ParamParticipationStatus, "NEEDS-ACTION")
+			prop.Params.Set("RSVP", "TRUE")
+		}
+		prop.Value = "mailto:" + att.Email
+		event.Props.Add(prop)
+	}
+
+	summary := sanitizeHeader(in.Summary)
+	if summary == "" {
+		summary = "Calendar invitation"
+	}
+	event.Props.SetText(ical.PropSummary, summary)
+	description := sanitizeText(in.Description)
+	if description != "" {
+		event.Props.SetText(ical.PropDescription, description)
+	}
+	location := sanitizeHeader(in.Location)
+	if location != "" {
+		event.Props.SetText(ical.PropLocation, location)
+	}
+	if strings.TrimSpace(in.RRule) != "" {
+		prop := ical.NewProp(ical.PropRecurrenceRule)
+		prop.Value = strings.TrimSpace(in.RRule)
+		event.Props.Set(prop)
+	}
+	if err := setInviteDateProp(event.Props, ical.PropDateTimeStart, in.Start, in.AllDay); err != nil {
+		return "", "", "", fmt.Errorf("invalid event start: %w", err)
+	}
+	end := strings.TrimSpace(in.End)
+	if end == "" {
+		if in.AllDay {
+			if start, err := time.Parse("2006-01-02", strings.TrimSpace(in.Start)); err == nil {
+				end = start.AddDate(0, 0, 1).Format("2006-01-02")
+			}
+		} else {
+			end = strings.TrimSpace(in.Start)
+		}
+	}
+	if err := setInviteDateProp(event.Props, ical.PropDateTimeEnd, end, in.AllDay); err != nil {
+		return "", "", "", fmt.Errorf("invalid event end: %w", err)
+	}
+	if method == "CANCEL" {
+		event.Props.SetText(ical.PropStatus, "CANCELLED")
+	} else {
+		event.Props.SetText(ical.PropStatus, "CONFIRMED")
+	}
+
+	cal.Children = append(cal.Children, event.Component)
+	var calendarBuf bytes.Buffer
+	if err := ical.NewEncoder(&calendarBuf).Encode(cal); err != nil {
+		return "", "", "", fmt.Errorf("encode invitation calendar: %w", err)
+	}
+
+	if method == "CANCEL" {
+		text = "Cancelled: " + summary
+	} else {
+		var b strings.Builder
+		b.WriteString("Invitation: " + summary + "\n")
+		b.WriteString("When: " + strings.TrimSpace(in.Start))
+		if end != "" && end != strings.TrimSpace(in.Start) {
+			b.WriteString(" - " + end)
+		}
+		b.WriteString("\n")
+		if loc := sanitizeHeader(in.Location); loc != "" {
+			b.WriteString("Location: " + loc + "\n")
+		}
+		if description != "" {
+			b.WriteString("\n" + description + "\n")
+		}
+		text = b.String()
+	}
+
+	subject := "Invitation: " + summary
+	if method == "CANCEL" {
+		subject = "Cancelled: " + summary
+	}
+	now := time.Now()
+	messageID = fmt.Sprintf("<%s@%s>", uuid.NewString(), senderDomain(in.Organizer.Email))
+	boundary := "----=_Invite_" + uuid.NewString()
+	var b strings.Builder
+	b.WriteString("From: " + formatAddress(in.Organizer) + "\r\n")
+	b.WriteString("To: " + formatAddress(Address{Name: to.Name, Email: to.Email}) + "\r\n")
+	b.WriteString("Subject: " + mime.QEncoding.Encode("utf-8", sanitizeHeader(subject)) + "\r\n")
+	b.WriteString("Date: " + now.Format(time.RFC1123Z) + "\r\n")
+	b.WriteString("Message-ID: " + messageID + "\r\n")
+	b.WriteString("MIME-Version: 1.0\r\n")
+	b.WriteString("Content-Type: multipart/alternative; boundary=\"" + boundary + "\"\r\n")
+	b.WriteString("\r\n")
+	b.WriteString("--" + boundary + "\r\n")
+	b.WriteString("Content-Type: text/plain; charset=utf-8\r\n")
+	b.WriteString("Content-Transfer-Encoding: base64\r\n")
+	b.WriteString("\r\n")
+	b.WriteString(wrapBase64([]byte(text)))
+	b.WriteString("\r\n--" + boundary + "\r\n")
+	b.WriteString("Content-Type: text/calendar; charset=utf-8; method=" + method + "\r\n")
+	b.WriteString("Content-Transfer-Encoding: base64\r\n")
+	b.WriteString("\r\n")
+	b.WriteString(wrapBase64(calendarBuf.Bytes()))
+	b.WriteString("\r\n--" + boundary + "--\r\n")
+	return messageID, b.String(), text, nil
+}
+
+func setInviteDateProp(props ical.Props, name, raw string, allDay bool) error {
+	prop := ical.NewProp(name)
+	raw = strings.TrimSpace(raw)
+	if allDay {
+		t, err := time.Parse("2006-01-02", raw)
+		if err != nil {
+			return err
+		}
+		prop.SetDate(t)
+	} else {
+		t, err := time.Parse(time.RFC3339Nano, raw)
+		if err != nil {
+			return err
+		}
+		prop.SetDateTime(t.UTC())
+	}
+	props.Set(prop)
+	return nil
+}
+
+func normalizeCalendarEmail(raw string) (string, error) {
+	value := strings.TrimSpace(raw)
+	if len(value) >= 7 && strings.EqualFold(value[:7], "mailto:") {
+		value = value[7:]
+	}
+	addr, err := mail.ParseAddress(value)
+	if err != nil {
+		return "", err
+	}
+	email := strings.TrimSpace(addr.Address)
+	if email == "" || !strings.Contains(email, "@") {
+		return "", errors.New("invalid email address")
+	}
+	return email, nil
+}
+
 func copyProp(prop ical.Prop) ical.Prop {
 	copied := prop
 	copied.Params = make(ical.Params, len(prop.Params))
@@ -541,6 +760,13 @@ func sanitizeParam(value string) string {
 func sanitizeHeader(value string) string {
 	value = strings.ReplaceAll(value, "\r", "")
 	value = strings.ReplaceAll(value, "\n", "")
+	value = strings.ReplaceAll(value, "\x00", "")
+	return strings.TrimSpace(value)
+}
+
+func sanitizeText(value string) string {
+	value = strings.ReplaceAll(value, "\r\n", "\n")
+	value = strings.ReplaceAll(value, "\r", "\n")
 	value = strings.ReplaceAll(value, "\x00", "")
 	return strings.TrimSpace(value)
 }

@@ -177,7 +177,7 @@ func (ws *WebServer) registerRoutes() {
 	autoClassifyHandler := handlers.NewAutoClassifyHandler(ws.stores)
 	eventHandler := handlers.NewEventHandler(ws.eventHub)
 	avatarHandler := handlers.NewAvatarHandler(ws.stores)
-	pimHandler := handlers.NewPIMHandler(ws.stores)
+	pimHandler := handlers.NewPIMHandler(ws.stores, ws.outbound, ws.pusher, ws.smtpDomain)
 	adminHandler := handlers.NewAdminHandler(ws.stores, ws.storage, filepath.Join(ws.storageCfg.BaseDir, "tls", "domains"), ws.caddyDataDir, ws.outbound, ws.cfg.ProtocolLogKeepDays, ws.hub, webTZ)
 
 	ws.engine.Use(middleware.SecurityHeaders())

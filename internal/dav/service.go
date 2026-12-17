@@ -1255,14 +1255,18 @@ func findComponentByUID(cal *ical.Calendar, compName, uid string) *ical.Componen
 
 // EventInput 是新建 / 更新事件的请求体。
 type EventInput struct {
-	Title       string `json:"title"`
-	Description string `json:"description"`
-	Location    string `json:"location"`
-	Start       string `json:"start"`
-	End         string `json:"end"`
-	AllDay      bool   `json:"all_day"`
-	RRule       string `json:"rrule"`
-	ETag        string `json:"etag,omitempty"`
+	Title       string   `json:"title"`
+	Description string   `json:"description"`
+	Location    string   `json:"location"`
+	Start       string   `json:"start"`
+	End         string   `json:"end"`
+	AllDay      bool     `json:"all_day"`
+	RRule       string   `json:"rrule"`
+	ETag        string   `json:"etag,omitempty"`
+	Attendees   []string `json:"attendees"`
+	// OrganizerEmail / OrganizerName 由服务端根据当前登录用户填入，不接受客户端伪造。
+	OrganizerEmail string `json:"-"`
+	OrganizerName  string `json:"-"`
 }
 
 // EventDTO 是事件详情。
@@ -1278,6 +1282,9 @@ type EventDTO struct {
 	AllDay      bool      `json:"all_day"`
 	RRule       string    `json:"rrule"`
 	Recurring   bool      `json:"recurring"`
+	Organizer   string    `json:"organizer,omitempty"`
+	Attendees   []string  `json:"attendees"`
+	Sequence    int       `json:"sequence"`
 	UpdatedAt   time.Time `json:"updated_at"`
 }
 
@@ -1341,7 +1348,148 @@ func eventToDTO(res *db.DavResource, cal *ical.Calendar, comp *ical.Component) E
 		AllDay:      allDay,
 		RRule:       rrule,
 		Recurring:   rrule != "",
+		Organizer:   eventOrganizerEmail(comp),
+		Attendees:   eventAttendeeEmails(comp),
+		Sequence:    eventSequence(comp),
 		UpdatedAt:   res.UpdatedAt,
+	}
+}
+
+const maxEventAttendees = 100
+
+func icalAddressEmail(value string) string {
+	value = strings.TrimSpace(value)
+	if len(value) >= 7 && strings.EqualFold(value[:7], "mailto:") {
+		value = value[7:]
+	}
+	if q := strings.IndexByte(value, '?'); q >= 0 {
+		value = value[:q]
+	}
+	addr, err := mail.ParseAddress(value)
+	if err != nil {
+		return ""
+	}
+	email := strings.TrimSpace(addr.Address)
+	if email == "" || !strings.Contains(email, "@") {
+		return ""
+	}
+	return email
+}
+
+func normalizeEventEmail(raw string) (string, error) {
+	value := strings.TrimSpace(raw)
+	if len(value) >= 7 && strings.EqualFold(value[:7], "mailto:") {
+		value = value[7:]
+	}
+	addr, err := mail.ParseAddress(value)
+	if err != nil {
+		return "", err
+	}
+	email := strings.TrimSpace(addr.Address)
+	if email == "" || !strings.Contains(email, "@") {
+		return "", errors.New("invalid email")
+	}
+	return email, nil
+}
+
+func normalizeEventAttendees(raw []string, organizer string) ([]string, error) {
+	out := make([]string, 0, len(raw))
+	seen := make(map[string]bool, len(raw)+1)
+	if organizer != "" {
+		seen[strings.ToLower(organizer)] = true
+	}
+	for _, item := range raw {
+		item = strings.TrimSpace(item)
+		if item == "" {
+			continue
+		}
+		email, err := normalizeEventEmail(item)
+		if err != nil {
+			return nil, pimInvalid("邀请邮箱格式无效: %s", item)
+		}
+		key := strings.ToLower(email)
+		if seen[key] {
+			continue
+		}
+		if len(out) >= maxEventAttendees {
+			return nil, pimInvalid("邀请人数过多（最多 %d 人）", maxEventAttendees)
+		}
+		seen[key] = true
+		out = append(out, email)
+	}
+	return out, nil
+}
+
+func eventOrganizerEmail(comp *ical.Component) string {
+	if comp == nil {
+		return ""
+	}
+	for _, prop := range comp.Props.Values(ical.PropOrganizer) {
+		if email := icalAddressEmail(prop.Value); email != "" {
+			return email
+		}
+	}
+	return ""
+}
+
+func eventAttendeeEmails(comp *ical.Component) []string {
+	out := make([]string, 0)
+	if comp == nil {
+		return out
+	}
+	seen := make(map[string]bool)
+	for _, prop := range comp.Props.Values(ical.PropAttendee) {
+		email := icalAddressEmail(prop.Value)
+		if email == "" {
+			continue
+		}
+		key := strings.ToLower(email)
+		if seen[key] {
+			continue
+		}
+		seen[key] = true
+		out = append(out, email)
+	}
+	return out
+}
+
+func eventSequence(comp *ical.Component) int {
+	if comp == nil {
+		return 0
+	}
+	if prop := comp.Props.Get(ical.PropSequence); prop != nil {
+		if parsed, err := strconv.Atoi(strings.TrimSpace(prop.Value)); err == nil && parsed >= 0 {
+			return parsed
+		}
+	}
+	return 0
+}
+
+func setEventOrganizer(comp *ical.Component, email, name string) {
+	if comp == nil || strings.TrimSpace(email) == "" {
+		return
+	}
+	prop := ical.NewProp(ical.PropOrganizer)
+	name = strings.TrimSpace(strings.ReplaceAll(strings.ReplaceAll(name, "\r", ""), "\n", ""))
+	if name != "" {
+		prop.Params.Set(ical.ParamCommonName, name)
+	}
+	prop.Value = "mailto:" + strings.TrimSpace(email)
+	comp.Props.Set(prop)
+}
+
+func applyEventAttendees(comp *ical.Component, attendees []string) {
+	if comp == nil {
+		return
+	}
+	comp.Props.Del(ical.PropAttendee)
+	for _, email := range attendees {
+		prop := ical.NewProp(ical.PropAttendee)
+		prop.Params.Set(ical.ParamParticipationStatus, "NEEDS-ACTION")
+		prop.Params.Set(ical.ParamRole, "REQ-PARTICIPANT")
+		prop.Params.Set("RSVP", "TRUE")
+		prop.Value = "mailto:" + email
+		comp.Props.Add(prop)
 	}
 }
 
@@ -1643,6 +1791,18 @@ func (s *PIMService) CreateEvent(userID uint, in EventInput) (*EventDTO, error) 
 	if _, _, err := validateEventInput(&in); err != nil {
 		return nil, err
 	}
+	organizer := ""
+	if strings.TrimSpace(in.OrganizerEmail) != "" {
+		normalized, err := normalizeEventEmail(in.OrganizerEmail)
+		if err != nil {
+			return nil, pimInvalid("组织者邮箱格式无效")
+		}
+		organizer = normalized
+	}
+	attendees, err := normalizeEventAttendees(in.Attendees, organizer)
+	if err != nil {
+		return nil, err
+	}
 	if _, err := s.defaultCollection(userID, db.DavKindCalendar); err != nil {
 		return nil, err
 	}
@@ -1650,6 +1810,13 @@ func (s *PIMService) CreateEvent(userID uint, in EventInput) (*EventDTO, error) 
 	event := ical.NewEvent()
 	event.Props.SetText(ical.PropUID, uid)
 	event.Props.SetDateTime(ical.PropDateTimeStamp, time.Now().UTC())
+	seqProp := ical.NewProp(ical.PropSequence)
+	seqProp.Value = "0"
+	event.Props.Set(seqProp)
+	if organizer != "" {
+		setEventOrganizer(event.Component, organizer, in.OrganizerName)
+	}
+	applyEventAttendees(event.Component, attendees)
 	if err := applyEventInput(event.Component, in); err != nil {
 		return nil, pimInvalid("事件数据无效")
 	}
@@ -1708,12 +1875,38 @@ func (s *PIMService) UpdateEvent(userID, id uint, in EventInput) (*EventDTO, err
 		uid = uuid.NewString()
 	}
 	comp.Props.SetText(ical.PropUID, uid)
+
+	currentMailbox := ""
+	if strings.TrimSpace(in.OrganizerEmail) != "" {
+		if normalized, err := normalizeEventEmail(in.OrganizerEmail); err == nil {
+			currentMailbox = normalized
+		}
+	}
+	existingOrganizer := eventOrganizerEmail(comp)
+	if existingOrganizer == "" && currentMailbox != "" {
+		setEventOrganizer(comp, currentMailbox, in.OrganizerName)
+		existingOrganizer = currentMailbox
+	}
+	isOrganizer := existingOrganizer == "" || (currentMailbox != "" && strings.EqualFold(existingOrganizer, currentMailbox))
+	organizerForAttendees := existingOrganizer
+	if organizerForAttendees == "" {
+		organizerForAttendees = currentMailbox
+	}
+	// Attendees == nil 表示调用方未携带受邀人字段（如拖拽调整时间），保留原值。
+	if isOrganizer && in.Attendees != nil {
+		attendees, err := normalizeEventAttendees(in.Attendees, organizerForAttendees)
+		if err != nil {
+			return nil, err
+		}
+		applyEventAttendees(comp, attendees)
+	}
 	if err := applyEventInput(comp, in); err != nil {
 		return nil, pimInvalid("事件数据无效")
 	}
-	if comp.Props.Get(ical.PropDateTimeStamp) == nil {
-		comp.Props.SetDateTime(ical.PropDateTimeStamp, time.Now().UTC())
-	}
+	comp.Props.SetDateTime(ical.PropDateTimeStamp, time.Now().UTC())
+	seqProp := ical.NewProp(ical.PropSequence)
+	seqProp.Value = strconv.Itoa(eventSequence(comp) + 1)
+	comp.Props.Set(seqProp)
 	data, err := encodeCalendarString(cal)
 	if err != nil {
 		return nil, pimInvalid("生成日历数据失败: %v", err)

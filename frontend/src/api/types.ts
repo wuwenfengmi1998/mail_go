@@ -245,7 +245,14 @@ export interface CalendarEvent {
   all_day: boolean
   rrule: string
   recurring: boolean
+  organizer?: string
+  attendees: string[]
+  sequence: number
   updated_at: string
+}
+
+export interface CalendarEventMutation extends CalendarEvent {
+  invite_failed?: string[]
 }
 
 export interface CalendarEventInput {
@@ -256,6 +263,7 @@ export interface CalendarEventInput {
   end: string
   all_day: boolean
   rrule: string
+  attendees?: string[]
   etag?: string
 }
 

@@ -24,6 +24,7 @@ import type { CalendarEvent, CalendarEventInput } from '@/api/types'
 import ConfirmDialog from '@/components/common/ConfirmDialog.vue'
 import ContextMenu, { type MenuItem } from '@/components/common/ContextMenu.vue'
 import PageHeader from '@/components/common/PageHeader.vue'
+import EventDetailDialog from '@/components/calendar/EventDetailDialog.vue'
 import EventFormDialog, {
   type EventPreset,
   type EventSavedPayload,
@@ -73,6 +74,13 @@ const notice = ref('')
 const dialogOpen = ref(false)
 const editingEvent = ref<CalendarEvent | null>(null)
 const preset = ref<EventPreset | null>(null)
+const detailOpen = ref(false)
+const detailEvent = ref<CalendarEvent | null>(null)
+const detailRange = ref<{
+  start: Date | null
+  end: Date | null
+  allDay: boolean
+} | null>(null)
 const selectedDate = ref(todayDateString())
 const selectedEventId = ref(0)
 const clipboard = ref<ClipboardEvent | null>(null)
@@ -272,6 +280,25 @@ async function openEdit(resourceId: number) {
   }
 }
 
+async function openDetail(
+  resourceId: number,
+  range: { start: Date | null; end: Date | null; allDay: boolean } | null = null,
+) {
+  error.value = ''
+  try {
+    detailEvent.value = await getEvent(resourceId)
+    detailRange.value = range
+    detailOpen.value = true
+  } catch (err) {
+    error.value = err instanceof Error ? err.message : t('calendar.loadFailed')
+  }
+}
+
+function handleDetailEdit(event: CalendarEvent) {
+  detailOpen.value = false
+  void openEdit(event.id)
+}
+
 async function handleEventClick(info: EventClickInfo) {
   const resourceId = Number(info.event.extendedProps.resourceId)
   if (!resourceId) {
@@ -284,7 +311,11 @@ async function handleEventClick(info: EventClickInfo) {
   if (resourceId === lastEventClickId && now - lastEventClickTime < 400) {
     lastEventClickId = 0
     lastEventClickTime = 0
-    await openEdit(resourceId)
+    await openDetail(resourceId, {
+      start: info.event.start,
+      end: info.event.end,
+      allDay: info.event.allDay,
+    })
     return
   }
   lastEventClickId = resourceId
@@ -329,10 +360,19 @@ async function handleEventChange(info: EventDropInfo | EventResizeDoneInfo) {
       etag: detail.etag,
     })
     recordUpdate(detail, updated)
+    if (updated.invite_failed?.length) {
+      error.value = t('calendar.inviteFailed', { emails: updated.invite_failed.join(', ') })
+    }
     refreshEvents()
   } catch (err) {
     info.revert()
     error.value = err instanceof Error ? err.message : t('calendar.saveFailed')
+  }
+}
+
+function showInviteFailures(emails: string[] | undefined) {
+  if (emails && emails.length) {
+    error.value = t('calendar.inviteFailed', { emails: emails.join(', ') })
   }
 }
 
@@ -346,14 +386,16 @@ function handleSaved(payload: EventSavedPayload) {
   }
   dialogOpen.value = false
   editingEvent.value = payload.event
+  showInviteFailures(payload.event.invite_failed)
   refreshEvents()
 }
 
-function handleDeleted(deleted: CalendarEvent) {
+function handleDeleted(deleted: CalendarEvent, inviteFailed: string[] = []) {
   recordDelete(deleted)
   dialogOpen.value = false
   editingEvent.value = null
   showNotice(t('calendar.deleted'))
+  showInviteFailures(inviteFailed)
   refreshEvents()
 }
 
@@ -534,12 +576,13 @@ async function confirmDeleteEvent() {
   deleteBusy.value = true
   deleteError.value = ''
   try {
-    await deleteEvent(target.id)
+    const result = await deleteEvent(target.id)
     recordDelete(target)
     deleteConfirmOpen.value = false
     deletingEvent.value = null
     clearEventHighlight()
     showNotice(t('calendar.deleted'))
+    showInviteFailures(result?.invite_failed)
     refreshEvents()
   } catch (err) {
     deleteError.value = err instanceof Error ? err.message : t('common.network')
@@ -583,7 +626,7 @@ function isTypingTarget(target: EventTarget | null): boolean {
 }
 
 function historyBlocked(): boolean {
-  return dialogOpen.value || deleteConfirmOpen.value || contextMenu.value.open
+  return dialogOpen.value || detailOpen.value || deleteConfirmOpen.value || contextMenu.value.open
 }
 
 async function runUndo() {
@@ -757,6 +800,16 @@ const calendarOptions = computed<CalendarOptions>(() => ({
       :items="contextItems"
       @select="handleContextSelect"
       @close="contextMenu.open = false"
+    />
+
+    <EventDetailDialog
+      :open="detailOpen"
+      :event="detailEvent"
+      :range-start="detailRange?.start ?? null"
+      :range-end="detailRange?.end ?? null"
+      :range-all-day="detailRange?.allDay"
+      @close="detailOpen = false"
+      @edit="handleDetailEdit"
     />
 
     <EventFormDialog

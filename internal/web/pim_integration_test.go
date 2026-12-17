@@ -220,7 +220,7 @@ func TestPIMAPIContactsEventsTodos(t *testing.T) {
 
 	resp = apiRequest(t, client, http.MethodDelete, srv.URL+"/api/calendar/events/"+itoa(event.ID), nil, "")
 	resp.Body.Close()
-	if resp.StatusCode != http.StatusNoContent {
+	if resp.StatusCode != http.StatusOK {
 		t.Fatalf("delete event status=%d", resp.StatusCode)
 	}
 

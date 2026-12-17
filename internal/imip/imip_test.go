@@ -211,6 +211,114 @@ func TestBuildReplyRejectsInvalidInput(t *testing.T) {
 	}
 }
 
+func TestBuildRequestAndCancel(t *testing.T) {
+	input := RequestInput{
+		Organizer:   Address{Email: "alice@example.com", Name: "Alice"},
+		Attendees:   []Address{{Email: "bob@example.com"}, {Email: "carol@outside.test"}},
+		UID:         "event-uid-1",
+		Sequence:    2,
+		Summary:     "项目评审",
+		Description: "第一行\n第二行",
+		Location:    "会议室 A",
+		Start:       "2026-12-18T09:00:00Z",
+		End:         "2026-12-18T10:00:00Z",
+	}
+	messageID, raw, text, err := BuildRequest(input, Address{Email: "bob@example.com"})
+	if err != nil {
+		t.Fatalf("BuildRequest: %v", err)
+	}
+	if messageID == "" || !strings.Contains(text, "项目评审") {
+		t.Fatalf("messageID=%q text=%q", messageID, text)
+	}
+	msg, err := mail.ReadMessage(strings.NewReader(raw))
+	if err != nil {
+		t.Fatalf("read message: %v", err)
+	}
+	if got := msg.Header.Get("To"); !strings.Contains(got, "bob@example.com") {
+		t.Fatalf("To = %q", got)
+	}
+	parts, err := ExtractParts([]byte(raw))
+	if err != nil {
+		t.Fatalf("ExtractParts: %v", err)
+	}
+	if !parts.HasCalendar || parts.CalendarMethod != "REQUEST" {
+		t.Fatalf("calendar part missing: %+v", parts)
+	}
+	for _, want := range []string{
+		"METHOD:REQUEST",
+		"UID:event-uid-1",
+		"SEQUENCE:2",
+		"ORGANIZER",
+		"ATTENDEE;PARTSTAT=NEEDS-ACTION;ROLE=REQ-PARTICIPANT;RSVP=TRUE:mailto:bob@example.com",
+		"ATTENDEE;PARTSTAT=NEEDS-ACTION;ROLE=REQ-PARTICIPANT;RSVP=TRUE:mailto:carol@outside.test",
+		"STATUS:CONFIRMED",
+		"DTSTART:20261218T090000Z",
+		"DTEND:20261218T100000Z",
+	} {
+		if !strings.Contains(parts.CalendarText, want) {
+			t.Fatalf("REQUEST calendar missing %q:\n%s", want, parts.CalendarText)
+		}
+	}
+	inv, err := BuildInvitation(parts, "bob@example.com")
+	if err != nil || inv == nil {
+		t.Fatalf("BuildInvitation: inv=%+v err=%v", inv, err)
+	}
+	if inv.Method != "REQUEST" || inv.UID != "event-uid-1" || inv.Sequence != 2 ||
+		inv.Organizer == nil || inv.Organizer.Email != "alice@example.com" ||
+		inv.Attendee == nil || inv.Attendee.Email != "bob@example.com" || !inv.CanRespond {
+		t.Fatalf("unexpected parsed invitation: %+v", inv)
+	}
+
+	cancelID, cancelRaw, cancelText, err := BuildCancel(input, Address{Email: "carol@outside.test"})
+	if err != nil {
+		t.Fatalf("BuildCancel: %v", err)
+	}
+	if cancelID == "" || !strings.Contains(cancelText, "Cancelled: 项目评审") {
+		t.Fatalf("cancelID=%q text=%q", cancelID, cancelText)
+	}
+	cancelParts, err := ExtractParts([]byte(cancelRaw))
+	if err != nil {
+		t.Fatalf("ExtractParts cancel: %v", err)
+	}
+	if cancelParts.CalendarMethod != "CANCEL" {
+		t.Fatalf("cancel method = %q", cancelParts.CalendarMethod)
+	}
+	for _, want := range []string{"METHOD:CANCEL", "STATUS:CANCELLED", "SEQUENCE:2"} {
+		if !strings.Contains(cancelParts.CalendarText, want) {
+			t.Fatalf("CANCEL calendar missing %q:\n%s", want, cancelParts.CalendarText)
+		}
+	}
+}
+
+func TestBuildRequestAllDayAndInvalid(t *testing.T) {
+	_, raw, _, err := BuildRequest(RequestInput{
+		Organizer: Address{Email: "alice@example.com"},
+		Attendees: []Address{{Email: "bob@example.com"}},
+		UID:       "all-day-uid",
+		Summary:   "全天",
+		Start:     "2026-12-18",
+		End:       "2026-12-19",
+		AllDay:    true,
+	}, Address{Email: "bob@example.com"})
+	if err != nil {
+		t.Fatalf("BuildRequest all-day: %v", err)
+	}
+	parts, err := ExtractParts([]byte(raw))
+	if err != nil {
+		t.Fatal(err)
+	}
+	inv, err := BuildInvitation(parts, "bob@example.com")
+	if err != nil || inv == nil || !inv.AllDay {
+		t.Fatalf("all-day invitation: inv=%+v err=%v", inv, err)
+	}
+	if inv.Start != "2026-12-18" || inv.End != "2026-12-19" {
+		t.Fatalf("all-day times start=%q end=%q", inv.Start, inv.End)
+	}
+	if _, _, _, err := BuildRequest(RequestInput{UID: "x"}, Address{Email: "bad"}); err == nil {
+		t.Fatal("expected invalid address error")
+	}
+}
+
 func TestReplySubject(t *testing.T) {
 	if got := ReplySubject("222", "fallback"); got != "Re: 222" {
 		t.Fatalf("ReplySubject = %q", got)

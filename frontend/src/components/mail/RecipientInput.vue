@@ -1,5 +1,5 @@
 <script setup lang="ts">
-import { computed, nextTick, onBeforeUnmount, ref, useId, watch } from 'vue'
+import { computed, nextTick, onBeforeUnmount, onMounted, ref, useId, watch } from 'vue'
 import { useI18n } from 'vue-i18n'
 import { getRecipientSuggestions } from '@/api/mail'
 import type { RecipientSuggestion } from '@/api/types'
@@ -12,12 +12,15 @@ const props = withDefaults(
     /** 另一个地址输入框的值（收件人/抄送互相过滤）。 */
     exclude?: string
     inputClass?: string
+    /** 下拉列表挂到 body 并固定定位，避免被弹窗滚动容器裁剪。 */
+    teleportDropdown?: boolean
   }>(),
   {
     placeholder: '',
     ariaLabel: '',
     exclude: '',
     inputClass: '',
+    teleportDropdown: false,
   },
 )
 
@@ -31,6 +34,7 @@ const suggestions = ref<RecipientSuggestion[]>([])
 const open = ref(false)
 const activeIndex = ref(-1)
 const listboxId = `recipient-suggestions-${useId()}`
+const dropdownStyle = ref<Record<string, string>>({})
 
 const defaultInputClass =
   'w-full border-0 bg-transparent px-4 pb-3 text-sm outline-none placeholder:text-content-3 sm:py-3 sm:pl-0'
@@ -149,6 +153,25 @@ function optionId(index: number): string {
   return `${listboxId}-option-${index}`
 }
 
+function updateDropdownPosition() {
+  if (!props.teleportDropdown || !inputEl.value) {
+    return
+  }
+  const rect = inputEl.value.getBoundingClientRect()
+  dropdownStyle.value = {
+    top: `${rect.bottom + 4}px`,
+    left: `${rect.left}px`,
+    width: `${rect.width}px`,
+  }
+}
+
+watch(open, (isOpen) => {
+  if (isOpen) {
+    updateDropdownPosition()
+    void nextTick(updateDropdownPosition)
+  }
+})
+
 async function scrollActiveIntoView() {
   await nextTick()
   if (activeIndex.value < 0) {
@@ -253,12 +276,29 @@ watch(
   },
 )
 
+function handleViewportChange() {
+  if (open.value) {
+    updateDropdownPosition()
+  }
+}
+
+onMounted(() => {
+  if (props.teleportDropdown) {
+    window.addEventListener('resize', handleViewportChange)
+    window.addEventListener('scroll', handleViewportChange, true)
+  }
+})
+
 onBeforeUnmount(() => {
   if (debounceTimer) {
     clearTimeout(debounceTimer)
   }
   if (blurTimer) {
     clearTimeout(blurTimer)
+  }
+  if (props.teleportDropdown) {
+    window.removeEventListener('resize', handleViewportChange)
+    window.removeEventListener('scroll', handleViewportChange, true)
   }
 })
 </script>
@@ -285,40 +325,44 @@ onBeforeUnmount(() => {
       @blur="onBlur"
       @keydown="onKeydown"
     />
-    <div
-      v-if="open && suggestions.length"
-      :id="listboxId"
-      role="listbox"
-      :aria-label="t('mail.compose.recipientSuggestions')"
-      class="absolute left-0 right-0 top-full z-30 mt-1 max-h-72 overflow-y-auto rounded-xl border border-line bg-surface py-1 shadow-lg"
-    >
-      <button
-        v-for="(item, index) in suggestions"
-        :id="optionId(index)"
-        :key="item.email"
-        type="button"
-        tabindex="-1"
-        role="option"
-        :aria-selected="index === activeIndex"
-        class="flex w-full items-center gap-2 px-3 py-2 text-left text-sm transition-colors"
-        :class="index === activeIndex ? 'bg-page text-content-1' : 'text-content-2 hover:bg-page'"
-        @mousedown.prevent
-        @mouseenter="activeIndex = index"
-        @click="choose(item)"
+    <Teleport to="body" :disabled="!teleportDropdown">
+      <div
+        v-if="open && suggestions.length"
+        :id="listboxId"
+        role="listbox"
+        :aria-label="t('mail.compose.recipientSuggestions')"
+        class="max-h-72 overflow-y-auto rounded-xl border border-line bg-surface py-1 shadow-lg"
+        :class="teleportDropdown ? 'fixed z-[90]' : 'absolute left-0 right-0 top-full z-30 mt-1'"
+        :style="teleportDropdown ? dropdownStyle : undefined"
       >
-        <span class="min-w-0 flex-1">
-          <span v-if="item.name && item.name !== item.email" class="block truncate font-medium">
-            {{ item.name }}
-          </span>
-          <span class="block truncate text-xs text-content-3">{{ item.email }}</span>
-        </span>
-        <kbd
-          v-if="index === activeIndex"
-          class="shrink-0 rounded border border-line px-1.5 py-0.5 text-[10px] font-normal text-content-3"
+        <button
+          v-for="(item, index) in suggestions"
+          :id="optionId(index)"
+          :key="item.email"
+          type="button"
+          tabindex="-1"
+          role="option"
+          :aria-selected="index === activeIndex"
+          class="flex w-full items-center gap-2 px-3 py-2 text-left text-sm transition-colors"
+          :class="index === activeIndex ? 'bg-page text-content-1' : 'text-content-2 hover:bg-page'"
+          @mousedown.prevent
+          @mouseenter="activeIndex = index"
+          @click="choose(item)"
         >
-          {{ t('mail.compose.tabToComplete') }}
-        </kbd>
-      </button>
-    </div>
+          <span class="min-w-0 flex-1">
+            <span v-if="item.name && item.name !== item.email" class="block truncate font-medium">
+              {{ item.name }}
+            </span>
+            <span class="block truncate text-xs text-content-3">{{ item.email }}</span>
+          </span>
+          <kbd
+            v-if="index === activeIndex"
+            class="shrink-0 rounded border border-line px-1.5 py-0.5 text-[10px] font-normal text-content-3"
+          >
+            {{ t('mail.compose.tabToComplete') }}
+          </kbd>
+        </button>
+      </div>
+    </Teleport>
   </div>
 </template>

@@ -9,6 +9,8 @@ import (
 	"time"
 
 	"mail_go/internal/dav"
+	"mail_go/internal/imap_server"
+	"mail_go/internal/outbound"
 	"mail_go/internal/store"
 
 	"github.com/gin-gonic/gin"
@@ -16,12 +18,22 @@ import (
 
 // PIMHandler 提供 WebUI 使用的联系人、日历事件、待办接口。
 type PIMHandler struct {
-	svc *dav.PIMService
+	svc        *dav.PIMService
+	stores     *store.Stores
+	outbound   *outbound.Manager
+	pusher     imap_server.Pusher
+	authServID string
 }
 
 // NewPIMHandler 创建 PIMHandler。
-func NewPIMHandler(stores *store.Stores) *PIMHandler {
-	return &PIMHandler{svc: dav.NewPIMService(stores)}
+func NewPIMHandler(stores *store.Stores, ob *outbound.Manager, pusher imap_server.Pusher, authServID string) *PIMHandler {
+	return &PIMHandler{
+		svc:        dav.NewPIMService(stores),
+		stores:     stores,
+		outbound:   ob,
+		pusher:     pusher,
+		authServID: authServID,
+	}
 }
 
 func (h *PIMHandler) fail(c *gin.Context, err error) {
@@ -257,21 +269,39 @@ func (h *PIMHandler) GetEvent(c *gin.Context) {
 
 func (h *PIMHandler) CreateEvent(c *gin.Context) {
 	userID := c.GetUint("userID")
+	currentUser := currentUserFromContext(c)
+	mailbox := userEmailOf(c)
+	if mailbox == "" {
+		mailbox = userMailbox(currentUser)
+	}
 	var input dav.EventInput
 	if err := c.ShouldBindJSON(&input); err != nil {
 		failKey(c, http.StatusBadRequest, "invalid_request", "请求参数无效")
 		return
+	}
+	input.OrganizerEmail = mailbox
+	if currentUser != nil {
+		input.OrganizerName = currentUser.Username
 	}
 	item, err := h.svc.CreateEvent(userID, input)
 	if err != nil {
 		h.fail(c, err)
 		return
 	}
-	created(c, item)
+	var failed []string
+	if isEventOrganizer(item, mailbox) && len(item.Attendees) > 0 {
+		failed = h.sendEventRequest(currentUser, mailbox, item, item.Attendees, item.Sequence)
+	}
+	created(c, eventMutationResponse{EventDTO: item, InviteFailed: failed})
 }
 
 func (h *PIMHandler) UpdateEvent(c *gin.Context) {
 	userID := c.GetUint("userID")
+	currentUser := currentUserFromContext(c)
+	mailbox := userEmailOf(c)
+	if mailbox == "" {
+		mailbox = userMailbox(currentUser)
+	}
 	id, valid := parseIDParam(c)
 	if !valid {
 		return
@@ -279,6 +309,15 @@ func (h *PIMHandler) UpdateEvent(c *gin.Context) {
 	var input dav.EventInput
 	if err := c.ShouldBindJSON(&input); err != nil {
 		failKey(c, http.StatusBadRequest, "invalid_request", "请求参数无效")
+		return
+	}
+	input.OrganizerEmail = mailbox
+	if currentUser != nil {
+		input.OrganizerName = currentUser.Username
+	}
+	before, err := h.svc.GetEvent(userID, id)
+	if err != nil {
+		h.fail(c, err)
 		return
 	}
 	item, err := h.svc.UpdateEvent(userID, id, input)
@@ -286,20 +325,48 @@ func (h *PIMHandler) UpdateEvent(c *gin.Context) {
 		h.fail(c, err)
 		return
 	}
-	ok(c, item)
+	failed := make([]string, 0)
+	if isEventOrganizer(before, mailbox) {
+		added, removed := attendeeDiff(before.Attendees, item.Attendees)
+		if len(removed) > 0 {
+			failed = append(failed, h.sendEventCancel(currentUser, mailbox, item, removed, item.Sequence)...)
+		}
+		if eventDetailsChanged(before, item) {
+			if len(item.Attendees) > 0 {
+				failed = append(failed, h.sendEventRequest(currentUser, mailbox, item, item.Attendees, item.Sequence)...)
+			}
+		} else if len(added) > 0 && len(item.Attendees) > 0 {
+			failed = append(failed, h.sendEventRequest(currentUser, mailbox, item, added, item.Sequence)...)
+		}
+	}
+	ok(c, eventMutationResponse{EventDTO: item, InviteFailed: failed})
 }
 
 func (h *PIMHandler) DeleteEvent(c *gin.Context) {
 	userID := c.GetUint("userID")
+	currentUser := currentUserFromContext(c)
+	mailbox := userEmailOf(c)
+	if mailbox == "" {
+		mailbox = userMailbox(currentUser)
+	}
 	id, valid := parseIDParam(c)
 	if !valid {
+		return
+	}
+	before, err := h.svc.GetEvent(userID, id)
+	if err != nil {
+		h.fail(c, err)
 		return
 	}
 	if err := h.svc.DeleteEvent(userID, id); err != nil {
 		h.fail(c, err)
 		return
 	}
-	noContent(c)
+	failed := make([]string, 0)
+	if isEventOrganizer(before, mailbox) && len(before.Attendees) > 0 {
+		failed = h.sendEventCancel(currentUser, mailbox, before, before.Attendees, before.Sequence+1)
+	}
+	ok(c, gin.H{"invite_failed": failed})
 }
 
 // ---- 待办事项 ----
