@@ -30,17 +30,24 @@ Web 前端采用响应式布局：桌面端为顶部导航 + 左侧文件夹栏 
 
 | 收件箱 | 邮件阅读 |
 |--------|----------|
-| ![收件箱](docs/screenshots/inbox.png) | ![邮件阅读](docs/screenshots/view.png) |
+| ![收件箱](docs/screenshots/emerald/light/inbox.png) | ![邮件阅读](docs/screenshots/emerald/light/view.png) |
 
 | 写信 | 设置 |
 |------|------|
-| ![写信](docs/screenshots/compose.png) | ![设置](docs/screenshots/settings.png) |
+| ![写信](docs/screenshots/emerald/light/compose.png) | ![设置](docs/screenshots/emerald/light/settings.png) |
 
 | 登录 | 管理后台 |
 |------|----------|
-| ![登录](docs/screenshots/login.png) | ![管理后台](docs/screenshots/admin.png) |
+| ![登录](docs/screenshots/emerald/light/login.png) | ![管理后台](docs/screenshots/emerald/light/admin.png) |
 
-> 截图使用演示数据与默认翡翠绿主题渲染（界面还支持暗色模式与四套主题色）；移动端截图见 [`docs/screenshots/mobile`](docs/screenshots/mobile)，实际界面以部署为准。
+### 主题预览
+
+| 模式 | 翡翠绿 Emerald | 靛蓝 Indigo | 橙色 Orange | 蓝色 Blue |
+|------|-----------------|-------------|-------------|-----------|
+| 亮色 | ![翡翠绿亮色](docs/screenshots/emerald/light/inbox.png) | ![靛蓝亮色](docs/screenshots/indigo/light/inbox.png) | ![橙色亮色](docs/screenshots/orange/light/inbox.png) | ![蓝色亮色](docs/screenshots/blue/light/inbox.png) |
+| 暗色 | ![翡翠绿暗色](docs/screenshots/emerald/dark/inbox.png) | ![靛蓝暗色](docs/screenshots/indigo/dark/inbox.png) | ![橙色暗色](docs/screenshots/orange/dark/inbox.png) | ![蓝色暗色](docs/screenshots/blue/dark/inbox.png) |
+
+> 截图使用演示数据，覆盖四套主题色与亮色 / 暗色模式。每套主题/模式的完整桌面与移动端截图位于 [`docs/screenshots/<主题>/<模式>`](docs/screenshots)（例如移动端截图在 `docs/screenshots/emerald/light/mobile`），实际界面以部署为准。
 
 ## 快速开始
 

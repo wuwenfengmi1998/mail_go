@@ -30,17 +30,24 @@ The web UI is responsive: a three-pane layout (top navigation + folder sidebar +
 
 | Inbox | Mail view |
 |-------|-----------|
-| ![Inbox](docs/screenshots/inbox.png) | ![Mail view](docs/screenshots/view.png) |
+| ![Inbox](docs/screenshots/emerald/light/inbox.png) | ![Mail view](docs/screenshots/emerald/light/view.png) |
 
 | Compose | Settings |
 |---------|----------|
-| ![Compose](docs/screenshots/compose.png) | ![Settings](docs/screenshots/settings.png) |
+| ![Compose](docs/screenshots/emerald/light/compose.png) | ![Settings](docs/screenshots/emerald/light/settings.png) |
 
 | Login | Admin console |
 |-------|---------------|
-| ![Login](docs/screenshots/login.png) | ![Admin console](docs/screenshots/admin.png) |
+| ![Login](docs/screenshots/emerald/light/login.png) | ![Admin console](docs/screenshots/emerald/light/admin.png) |
 
-> Screenshots use demo data and the default emerald theme (dark mode and four color themes are available). Mobile screenshots are in [`docs/screenshots/mobile`](docs/screenshots/mobile); the actual UI may differ from your deployment.
+### Color themes
+
+| Mode | Emerald | Indigo | Orange | Blue |
+|------|---------|--------|--------|------|
+| Light | ![Emerald light](docs/screenshots/emerald/light/inbox.png) | ![Indigo light](docs/screenshots/indigo/light/inbox.png) | ![Orange light](docs/screenshots/orange/light/inbox.png) | ![Blue light](docs/screenshots/blue/light/inbox.png) |
+| Dark | ![Emerald dark](docs/screenshots/emerald/dark/inbox.png) | ![Indigo dark](docs/screenshots/indigo/dark/inbox.png) | ![Orange dark](docs/screenshots/orange/dark/inbox.png) | ![Blue dark](docs/screenshots/blue/dark/inbox.png) |
+
+> Screenshots use demo data and cover all four color themes in both light and dark modes. Full desktop and mobile screenshot sets for each theme/mode are under [`docs/screenshots/<theme>/<mode>`](docs/screenshots) (for example, mobile screenshots in `docs/screenshots/emerald/light/mobile`); the actual UI may differ from your deployment.
 
 ## Quick Start
 
