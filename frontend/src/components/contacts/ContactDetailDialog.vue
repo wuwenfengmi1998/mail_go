@@ -2,6 +2,7 @@
 import { computed } from 'vue'
 import { useI18n } from 'vue-i18n'
 import type { Contact } from '@/api/types'
+import UserAvatar from '@/components/common/UserAvatar.vue'
 import { useSiteStore } from '@/stores/site'
 import { avatarStyle, formatDateTime } from '@/utils/format'
 
@@ -9,6 +10,7 @@ const props = defineProps<{
   open: boolean
   contact: Contact | null
   readonly?: boolean
+  collected?: boolean
 }>()
 
 const emit = defineEmits<{
@@ -43,6 +45,10 @@ const phoneTypeLabel = computed(() => (type: string) => {
       return t('contacts.types.other')
   }
 })
+
+function primaryEmail(contact: Contact): string {
+  return contact.emails.find((item) => item.value.trim())?.value.trim() ?? ''
+}
 
 function addressLines(contact: Contact): string[] {
   const a = contact.address
@@ -87,8 +93,13 @@ function addressLines(contact: Contact): string[] {
 
         <div class="min-h-0 flex-1 overflow-y-auto px-5 py-5">
           <div class="flex items-center gap-4">
+            <UserAvatar
+              v-if="collected"
+              :name="primaryEmail(contact) || contact.fn"
+              size-class="h-14 w-14 text-lg"
+            />
             <img
-              v-if="contact.photo"
+              v-else-if="contact.photo"
               :src="contact.photo"
               :alt="contact.fn"
               class="h-14 w-14 shrink-0 rounded-full object-cover ring-1 ring-line"
@@ -102,10 +113,13 @@ function addressLines(contact: Contact): string[] {
             </span>
             <div class="min-w-0">
               <h3 class="truncate text-lg font-semibold">{{ contact.fn }}</h3>
-              <p v-if="contact.nickname" class="mt-0.5 text-sm text-content-3">
+              <p v-if="!collected && contact.nickname" class="mt-0.5 text-sm text-content-3">
                 {{ contact.nickname }}
               </p>
-              <p v-if="contact.organization || contact.title" class="mt-1 text-sm text-content-2">
+              <p
+                v-if="!collected && (contact.organization || contact.title)"
+                class="mt-1 text-sm text-content-2"
+              >
                 {{ [contact.title, contact.organization].filter(Boolean).join(' · ') }}
               </p>
             </div>
@@ -128,7 +142,7 @@ function addressLines(contact: Contact): string[] {
               </div>
             </div>
 
-            <div v-if="contact.phones.length">
+            <div v-if="!collected && contact.phones.length">
               <p class="mb-1.5 text-xs font-medium uppercase tracking-wide text-content-3">
                 {{ t('contacts.phones') }}
               </p>

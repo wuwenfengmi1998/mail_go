@@ -14,6 +14,7 @@ import PageHeader from '@/components/common/PageHeader.vue'
 import PaginationBar from '@/components/common/PaginationBar.vue'
 import ContactDetailDialog from '@/components/contacts/ContactDetailDialog.vue'
 import ContactFormDialog from '@/components/contacts/ContactFormDialog.vue'
+import UserAvatar from '@/components/common/UserAvatar.vue'
 import MailLayout from '@/components/layout/MailLayout.vue'
 import { avatarStyle } from '@/utils/format'
 
@@ -55,7 +56,7 @@ const isCollected = computed(() => book.value === 'collected')
 const pageSubtitle = computed(() =>
   isCollected.value ? t('contacts.collectedSubtitle') : t('contacts.subtitle'),
 )
-const columnCount = computed(() => (isCollected.value ? 4 : 6))
+const columnCount = computed(() => (isCollected.value ? 2 : 6))
 
 const allSelected = computed(
   () => items.value.length > 0 && items.value.every((item) => selectedIds.value.has(item.id)),
@@ -259,6 +260,10 @@ function emailSummary(contact: Contact): string {
 function phoneSummary(contact: Contact): string {
   return contact.phones.map((item) => item.value).filter(Boolean).join(', ') || '—'
 }
+
+function primaryEmail(contact: Contact): string {
+  return contact.emails.find((item) => item.value.trim())?.value.trim() ?? ''
+}
 </script>
 
 <template>
@@ -346,7 +351,7 @@ function phoneSummary(contact: Contact): string {
       </p>
 
       <div class="mt-4 overflow-x-auto">
-        <table class="w-full min-w-[760px] text-sm">
+        <table class="w-full text-sm" :class="isCollected ? '' : 'min-w-[760px]'">
           <thead>
             <tr class="border-b border-line text-left text-xs text-content-3">
               <th v-if="!isCollected" class="w-10 py-2 pr-2 font-medium">
@@ -361,8 +366,8 @@ function phoneSummary(contact: Contact): string {
               </th>
               <th class="py-2 pr-4 font-medium">{{ t('contacts.displayName') }}</th>
               <th class="py-2 pr-4 font-medium">{{ t('contacts.emails') }}</th>
-              <th class="py-2 pr-4 font-medium">{{ t('contacts.phones') }}</th>
-              <th class="py-2 pr-4 font-medium">{{ t('contacts.organization') }}</th>
+              <th v-if="!isCollected" class="py-2 pr-4 font-medium">{{ t('contacts.phones') }}</th>
+              <th v-if="!isCollected" class="py-2 pr-4 font-medium">{{ t('contacts.organization') }}</th>
               <th v-if="!isCollected" class="py-2 font-medium">{{ t('common.actions') }}</th>
             </tr>
           </thead>
@@ -393,8 +398,13 @@ function phoneSummary(contact: Contact): string {
                 </td>
                 <td class="py-3 pr-4">
                   <div class="flex items-center gap-2.5">
+                    <UserAvatar
+                      v-if="isCollected"
+                      :name="primaryEmail(item) || item.fn"
+                      size-class="h-8 w-8 text-xs"
+                    />
                     <img
-                      v-if="item.photo"
+                      v-else-if="item.photo"
                       :src="item.photo"
                       :alt="item.fn"
                       class="h-8 w-8 shrink-0 rounded-full object-cover ring-1 ring-line"
@@ -408,13 +418,13 @@ function phoneSummary(contact: Contact): string {
                     </span>
                     <div class="min-w-0">
                       <p class="truncate font-medium">{{ item.fn }}</p>
-                      <p v-if="item.nickname" class="truncate text-xs text-content-3">{{ item.nickname }}</p>
+                      <p v-if="!isCollected && item.nickname" class="truncate text-xs text-content-3">{{ item.nickname }}</p>
                     </div>
                   </div>
                 </td>
                 <td class="max-w-[240px] truncate py-3 pr-4 text-content-2">{{ emailSummary(item) }}</td>
-                <td class="max-w-[200px] truncate py-3 pr-4 text-content-2">{{ phoneSummary(item) }}</td>
-                <td class="max-w-[200px] truncate py-3 pr-4 text-content-2">
+                <td v-if="!isCollected" class="max-w-[200px] truncate py-3 pr-4 text-content-2">{{ phoneSummary(item) }}</td>
+                <td v-if="!isCollected" class="max-w-[200px] truncate py-3 pr-4 text-content-2">
                   {{ [item.title, item.organization].filter(Boolean).join(' · ') || '—' }}
                 </td>
                 <td v-if="!isCollected" class="py-3" @click.stop>
@@ -449,6 +459,7 @@ function phoneSummary(contact: Contact): string {
       :open="detailOpen && Boolean(detailContact)"
       :contact="detailContact"
       :readonly="isCollected"
+      :collected="isCollected"
       @close="closeDetail"
       @edit="openEdit"
       @delete="requestDelete"
