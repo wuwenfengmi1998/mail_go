@@ -135,6 +135,21 @@ export default {
     },
   },
   mail: {
+    invite: {
+      title: '日历邀请',
+      accept: '接受',
+      tentative: '暂定',
+      decline: '拒绝',
+      accepted: '已接受',
+      tentativeStatus: '已暂定',
+      declined: '已拒绝',
+      organizer: '组织者',
+      status: '当前状态',
+      cancelled: '已取消',
+      noTitle: '（无标题）',
+      responseFailed: '回复失败，请稍后重试',
+      submitting: '提交中…',
+    },
     list: {
       selectAll: '全选',
       selectMessage: '选择邮件：{name}，{subject}',

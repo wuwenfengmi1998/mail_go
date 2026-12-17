@@ -135,6 +135,21 @@ export default {
     },
   },
   mail: {
+    invite: {
+      title: 'カレンダーの招待',
+      accept: '承諾',
+      tentative: '仮承諾',
+      decline: '辞退',
+      accepted: '承諾済み',
+      tentativeStatus: '仮承諾',
+      declined: '辞退済み',
+      organizer: '主催者',
+      status: '現在の状態',
+      cancelled: 'キャンセル済み',
+      noTitle: '（無題）',
+      responseFailed: '返信に失敗しました。もう一度お試しください',
+      submitting: '送信中…',
+    },
     list: {
       selectAll: 'すべて選択',
       selectMessage: 'メールを選択：{name}、{subject}',

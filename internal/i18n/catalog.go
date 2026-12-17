@@ -455,6 +455,16 @@ var en = map[string]string{
 	"URL 模板仅支持 http 或 https 协议": "URL template only supports http or https",
 	"URL 模板缺少主机名":             "URL template is missing a host name",
 	"缺少要更新的设置项":              "No settings to update",
+	"无效的日历邀请回复":              "Invalid calendar invitation response",
+	"无法解析该日历邀请":              "Unable to parse the calendar invitation",
+	"该邮件不是日历邀请":              "This message is not a calendar invitation",
+	"该邮件不是可回复的日历邀请":          "This message is not a calendar invitation that can be answered",
+	"当前账号不是该邀请的参会人":          "The current account is not an attendee of this invitation",
+	"读取邀请状态失败，请稍后重试":         "Failed to read the invitation status, please try again later",
+	"生成日历邀请回复失败":             "Failed to build the calendar invitation reply",
+	"更新日历失败，请稍后重试":           "Failed to update the calendar, please try again later",
+	"发送日历邀请回复失败: %v":           "Failed to send the calendar invitation reply: %v",
+	"保存邀请状态失败，请稍后重试":         "Failed to save the invitation status, please try again later",
 }
 
 // ja 日文目录：key 为界面中的原始中文字符串；缺译回退英文目录。
@@ -911,4 +921,14 @@ var ja = map[string]string{
 	"URL 模板仅支持 http 或 https 协议": "URL テンプレートは http または https のみサポートします",
 	"URL 模板缺少主机名":             "URL テンプレートにホスト名がありません",
 	"缺少要更新的设置项":              "更新する設定項目がありません",
+	"无效的日历邀请回复":              "無効なカレンダー招待の返信",
+	"无法解析该日历邀请":              "カレンダー招待を解析できません",
+	"该邮件不是日历邀请":              "このメールはカレンダー招待ではありません",
+	"该邮件不是可回复的日历邀请":          "このメールは返信できるカレンダー招待ではありません",
+	"当前账号不是该邀请的参会人":          "現在のアカウントはこの招待の出席者ではありません",
+	"读取邀请状态失败，请稍后重试":         "招待の状態を読み込めません。後でもう一度お試しください",
+	"生成日历邀请回复失败":             "カレンダー招待の返信を作成できません",
+	"更新日历失败，请稍后重试":           "カレンダーを更新できません。後でもう一度お試しください",
+	"发送日历邀请回复失败: %v":           "カレンダー招待の返信送信に失敗しました: %v",
+	"保存邀请状态失败，请稍后重试":         "招待の状態を保存できません。後でもう一度お試しください",
 }

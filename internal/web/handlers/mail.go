@@ -659,6 +659,7 @@ func (h *MailHandler) View(c *gin.Context) {
 	}
 
 	detail := toMessageDetail(message, attachments, "")
+	h.attachCalendarInvite(c, userID, message, &detail)
 	chain, hasMore, nextOffset := h.replyChainPage(userID, message, 0, replyChainPageSize)
 	detail.ReplyChain = make([]messageDTO, 0, len(chain))
 	for i := range chain {

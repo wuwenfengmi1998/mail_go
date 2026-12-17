@@ -135,6 +135,21 @@ export default {
     },
   },
   mail: {
+    invite: {
+      title: 'Calendar invitation',
+      accept: 'Accept',
+      tentative: 'Tentative',
+      decline: 'Decline',
+      accepted: 'Accepted',
+      tentativeStatus: 'Tentative',
+      declined: 'Declined',
+      organizer: 'Organizer',
+      status: 'Status',
+      cancelled: 'Cancelled',
+      noTitle: '(No title)',
+      responseFailed: 'Failed to respond, please try again',
+      submitting: 'Submitting…',
+    },
     list: {
       selectAll: 'Select all',
       selectMessage: 'Select message: {name}, {subject}',

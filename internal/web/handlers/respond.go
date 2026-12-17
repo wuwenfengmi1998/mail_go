@@ -10,6 +10,7 @@ import (
 
 	"mail_go/internal/db"
 	"mail_go/internal/i18n"
+	"mail_go/internal/imip"
 	"mail_go/internal/mailutil"
 
 	"github.com/gin-gonic/gin"
@@ -204,6 +205,8 @@ type messageDTO struct {
 	TextBody      string          `json:"text_body"`
 	HTMLBody      string          `json:"html_body"`
 	Attachments   []attachmentDTO `json:"attachments"`
+	// CalendarInvite 是邮件 text/calendar 部分解析出的 iMIP 邀请，仅详情接口。
+	CalendarInvite *imip.Invitation `json:"calendar_invite,omitempty"`
 	// ReplyChain 是当前邮件的祖先回复链（最新→最旧），仅详情接口
 	// 返回第一批，更多由独立分页接口获取。
 	ReplyChain           []messageDTO `json:"reply_chain,omitempty"`

@@ -136,6 +136,34 @@ export interface MessageSummary {
   owner_username?: string
 }
 
+export interface CalendarInviteAddress {
+  name: string
+  email: string
+}
+
+export interface CalendarInviteAttendee extends CalendarInviteAddress {
+  partstat?: string
+  role?: string
+}
+
+export interface CalendarInvite {
+  method: string
+  uid: string
+  sequence: number
+  summary: string
+  description?: string
+  location: string
+  start: string
+  end: string
+  all_day: boolean
+  organizer?: CalendarInviteAddress
+  attendees?: CalendarInviteAttendee[]
+  attendee?: CalendarInviteAttendee
+  can_respond: boolean
+  cancelled: boolean
+  response?: string
+}
+
 export interface MessageDetail extends MessageSummary {
   reply_to?: string
   reply_chain?: MessageDetail[]
@@ -144,6 +172,7 @@ export interface MessageDetail extends MessageSummary {
   text_body: string
   html_body: string
   attachments: Attachment[]
+  calendar_invite?: CalendarInvite
 }
 
 export interface ReplyChainPage {

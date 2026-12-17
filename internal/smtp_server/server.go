@@ -643,6 +643,7 @@ type parsedSMTPMessage struct {
 	subject     string
 	textBody    string
 	htmlBody    string
+	hasCalendar bool
 	date        time.Time
 	attachments []*parsedAttachment
 	// 入站认证结果（仅匿名入站本地投递填充）。
@@ -704,9 +705,14 @@ func parseSMTPMessage(data []byte) (*parsedSMTPMessage, error) {
 				msg.textBody = decoded
 			} else if strings.HasPrefix(contentType, "text/html") {
 				msg.htmlBody = decoded
+			} else if strings.HasPrefix(contentType, "text/calendar") {
+				msg.hasCalendar = true
 			}
 
 		case *mail.AttachmentHeader:
+			if ct, _, _ := h.ContentType(); strings.HasPrefix(strings.ToLower(ct), "text/calendar") {
+				msg.hasCalendar = true
+			}
 			filename, _ := h.Filename()
 			if filename == "" {
 				filename = "unnamed_attachment"
@@ -725,7 +731,7 @@ func parseSMTPMessage(data []byte) (*parsedSMTPMessage, error) {
 		}
 	}
 
-	if msg.textBody == "" && msg.htmlBody == "" {
+	if msg.textBody == "" && msg.htmlBody == "" && !msg.hasCalendar {
 		msg.textBody = string(data)
 	}
 	return msg, nil

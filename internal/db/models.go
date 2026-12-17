@@ -474,3 +474,17 @@ type DavCollectedState struct {
 
 // TableName specifies the table name for DavCollectedState.
 func (DavCollectedState) TableName() string { return "dav_collected_states" }
+
+// CalendarInviteResponse 记录用户通过 WebUI 对 iMIP 邀请作出的回复。
+// 以 user_id + UID 作主键，同一会议（含更新邮件）只保留最新状态。
+type CalendarInviteResponse struct {
+	UserID        uint      `gorm:"primaryKey;autoIncrement:false" json:"user_id"`
+	UID           string    `gorm:"primaryKey;size:255" json:"uid"`
+	PartStat      string    `gorm:"column:partstat;size:32;not null" json:"partstat"`
+	LastMessageID uint      `gorm:"not null;default:0" json:"last_message_id"`
+	Sequence      int       `gorm:"not null;default:0" json:"sequence"`
+	UpdatedAt     time.Time `json:"updated_at"`
+}
+
+// TableName specifies the table name for CalendarInviteResponse.
+func (CalendarInviteResponse) TableName() string { return "calendar_invite_responses" }
