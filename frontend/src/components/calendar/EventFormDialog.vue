@@ -4,16 +4,23 @@ import { useI18n } from 'vue-i18n'
 import { createEvent, deleteEvent, updateEvent } from '@/api/calendar'
 import type { CalendarEvent, CalendarEventInput } from '@/api/types'
 import ConfirmDialog from '@/components/common/ConfirmDialog.vue'
+import DateRangePicker from '@/components/calendar/DateRangePicker.vue'
 import {
   addDaysToDateString,
+  combineLocalDate,
   toDateInput,
-  toDateTimeLocal,
+  toTimeInput,
 } from '@/utils/fullcalendar'
 
 export interface EventPreset {
   start: Date
   end: Date
   allDay: boolean
+}
+
+export interface EventSavedPayload {
+  event: CalendarEvent
+  previous: CalendarEvent | null
 }
 
 const props = defineProps<{
@@ -23,8 +30,8 @@ const props = defineProps<{
 }>()
 
 const emit = defineEmits<{
-  (event: 'saved'): void
-  (event: 'deleted'): void
+  (event: 'saved', payload: EventSavedPayload): void
+  (event: 'deleted', deleted: CalendarEvent): void
   (event: 'close'): void
 }>()
 
@@ -42,10 +49,10 @@ const form = reactive({
   description: '',
   location: '',
   allDay: false,
-  startDateTime: '',
-  endDateTime: '',
   startDate: '',
   endDate: '',
+  startTime: '',
+  endTime: '',
   repeatMode: 'none' as RepeatMode,
   repeatUntil: '',
   customRRule: '',
@@ -99,20 +106,24 @@ function resetForm() {
   if (props.event) {
     const ev = props.event
     const rr = parseRRule(ev.rrule)
+    const startDate = toDateInput(ev.start)
+    let endDate = ev.all_day
+      ? ev.end
+        ? addDaysToDateString(toDateInput(ev.end), -1)
+        : startDate
+      : toDateInput(ev.end)
+    if (!endDate || endDate < startDate) {
+      endDate = startDate
+    }
     Object.assign(form, {
       title: ev.title || '',
       description: ev.description || '',
       location: ev.location || '',
       allDay: ev.all_day,
-      startDateTime: ev.all_day ? '' : toDateTimeLocal(ev.start),
-      endDateTime: ev.all_day ? '' : toDateTimeLocal(ev.end),
-      startDate: ev.all_day ? toDateInput(ev.start) : '',
-      endDate:
-        ev.all_day && ev.end
-          ? addDaysToDateString(toDateInput(ev.end), -1)
-          : ev.all_day
-            ? toDateInput(ev.start)
-            : '',
+      startDate,
+      endDate,
+      startTime: ev.all_day ? '' : toTimeInput(ev.start),
+      endTime: ev.all_day ? '' : toTimeInput(ev.end),
       repeatMode: rr.mode,
       repeatUntil: rr.until,
       customRRule: rr.custom,
@@ -128,7 +139,7 @@ function resetForm() {
     start = props.preset.start
     end = props.preset.end
     allDay = props.preset.allDay
-    if (end.getTime() <= start.getTime()) {
+    if (!allDay && end.getTime() <= start.getTime()) {
       end = new Date(start.getTime() + 60 * 60 * 1000)
     }
   }
@@ -144,16 +155,30 @@ function resetForm() {
     description: '',
     location: '',
     allDay,
-    startDateTime: allDay ? '' : toDateTimeLocal(start),
-    endDateTime: allDay ? '' : toDateTimeLocal(end),
-    startDate: allDay ? startDate : '',
-    endDate: allDay ? endDate : '',
+    startDate,
+    endDate: endDate < startDate ? startDate : endDate,
+    startTime: allDay ? '' : toTimeInput(start),
+    endTime: allDay ? '' : toTimeInput(end),
     repeatMode: 'none',
     repeatUntil: '',
     customRRule: '',
     etag: '',
   })
 }
+
+watch(
+  () => form.allDay,
+  (allDay) => {
+    if (!allDay) {
+      if (!form.startTime) {
+        form.startTime = '09:00'
+      }
+      if (!form.endTime) {
+        form.endTime = '10:00'
+      }
+    }
+  },
+)
 
 watch(
   () => [props.open, props.event, props.preset] as const,
@@ -215,13 +240,13 @@ async function submit() {
     input.start = form.startDate
     input.end = addDaysToDateString(endDate, 1)
   } else {
-    if (!form.startDateTime || !form.endDateTime) {
+    if (!form.startDate || !form.endDate || !form.startTime || !form.endTime) {
       error.value = t('calendar.errors.startRequired')
       return
     }
-    const start = new Date(form.startDateTime)
-    const end = new Date(form.endDateTime)
-    if (Number.isNaN(start.getTime()) || Number.isNaN(end.getTime())) {
+    const start = combineLocalDate(form.startDate, form.startTime)
+    const end = combineLocalDate(form.endDate, form.endTime)
+    if (!start || !end || Number.isNaN(start.getTime()) || Number.isNaN(end.getTime())) {
       error.value = t('calendar.errors.invalidRange')
       return
     }
@@ -237,12 +262,10 @@ async function submit() {
   }
   saving.value = true
   try {
-    if (props.event) {
-      await updateEvent(props.event.id, input)
-    } else {
-      await createEvent(input)
-    }
-    emit('saved')
+    const saved = props.event
+      ? await updateEvent(props.event.id, input)
+      : await createEvent(input)
+    emit('saved', { event: saved, previous: props.event })
   } catch (err) {
     error.value = err instanceof Error ? err.message : t('common.network')
   } finally {
@@ -257,9 +280,10 @@ async function confirmDelete() {
   deleting.value = true
   deleteError.value = ''
   try {
+    const deleted = props.event
     await deleteEvent(props.event.id)
     deleteConfirmOpen.value = false
-    emit('deleted')
+    emit('deleted', deleted)
   } catch (err) {
     deleteError.value = err instanceof Error ? err.message : t('common.network')
   } finally {
@@ -324,39 +348,30 @@ async function confirmDelete() {
             {{ t('calendar.allDay') }}
           </label>
 
-          <div v-if="form.allDay" class="grid gap-3 sm:grid-cols-2">
-            <div>
-              <label class="mb-1.5 block text-sm text-content-2">{{ t('calendar.start') }}</label>
-              <input
-                v-model="form.startDate"
-                type="date"
-                class="h-10 w-full rounded-lg border border-line bg-page px-3 text-sm outline-none focus:border-primary"
-              />
-            </div>
-            <div>
-              <label class="mb-1.5 block text-sm text-content-2">{{ t('calendar.end') }}</label>
-              <input
-                v-model="form.endDate"
-                type="date"
-                :min="form.startDate"
-                class="h-10 w-full rounded-lg border border-line bg-page px-3 text-sm outline-none focus:border-primary"
-              />
-            </div>
+          <div>
+            <label class="mb-1.5 block text-sm text-content-2">{{ t('calendar.dateRange') }}</label>
+            <DateRangePicker
+              :start-date="form.startDate"
+              :end-date="form.endDate"
+              :title="form.title || t('calendar.newTitle')"
+              @update:start-date="form.startDate = $event"
+              @update:end-date="form.endDate = $event"
+            />
           </div>
-          <div v-else class="grid gap-3 sm:grid-cols-2">
+          <div v-if="!form.allDay" class="grid gap-3 sm:grid-cols-2">
             <div>
               <label class="mb-1.5 block text-sm text-content-2">{{ t('calendar.start') }}</label>
               <input
-                v-model="form.startDateTime"
-                type="datetime-local"
+                v-model="form.startTime"
+                type="time"
                 class="h-10 w-full rounded-lg border border-line bg-page px-3 text-sm outline-none focus:border-primary"
               />
             </div>
             <div>
               <label class="mb-1.5 block text-sm text-content-2">{{ t('calendar.end') }}</label>
               <input
-                v-model="form.endDateTime"
-                type="datetime-local"
+                v-model="form.endTime"
+                type="time"
                 class="h-10 w-full rounded-lg border border-line bg-page px-3 text-sm outline-none focus:border-primary"
               />
             </div>

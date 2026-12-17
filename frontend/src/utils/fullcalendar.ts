@@ -75,3 +75,54 @@ export function addDaysToDateString(dateStr: string, days: number): string {
 export function isDateOnlyString(value: string): boolean {
   return /^\d{4}-\d{2}-\d{2}$/.test(value)
 }
+
+export function todayDateString(): string {
+  return toDateInput(new Date())
+}
+
+export function toTimeInput(value: Date | string | null | undefined): string {
+  if (!value) {
+    return ''
+  }
+  if (typeof value === 'string' && isDateOnlyString(value)) {
+    return ''
+  }
+  const date = typeof value === 'string' ? new Date(value) : value
+  if (Number.isNaN(date.getTime())) {
+    return ''
+  }
+  return `${pad2(date.getHours())}:${pad2(date.getMinutes())}`
+}
+
+export function parseLocalDate(dateStr: string): Date | null {
+  if (!isDateOnlyString(dateStr)) {
+    return null
+  }
+  const [year, month, day] = dateStr.split('-').map(Number)
+  if (!year || !month || !day) {
+    return null
+  }
+  return new Date(year, month - 1, day)
+}
+
+export function combineLocalDate(dateStr: string, timeStr: string): Date | null {
+  const base = parseLocalDate(dateStr)
+  if (!base) {
+    return null
+  }
+  if (!timeStr) {
+    return base
+  }
+  const [hour, minute] = timeStr.split(':').map(Number)
+  base.setHours(hour ?? 0, minute ?? 0, 0, 0)
+  return base
+}
+
+export function diffDateStrings(start: string, end: string): number {
+  const a = parseLocalDate(start)
+  const b = parseLocalDate(end)
+  if (!a || !b) {
+    return 0
+  }
+  return Math.round((b.getTime() - a.getTime()) / 86400000)
+}

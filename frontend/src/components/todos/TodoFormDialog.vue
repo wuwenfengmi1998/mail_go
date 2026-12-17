@@ -4,7 +4,13 @@ import { useI18n } from 'vue-i18n'
 import { createTodo, deleteTodo, updateTodo } from '@/api/calendar'
 import type { TodoInput, TodoItem } from '@/api/types'
 import ConfirmDialog from '@/components/common/ConfirmDialog.vue'
-import { isDateOnlyString, toDateTimeLocal } from '@/utils/fullcalendar'
+import DateRangePicker from '@/components/calendar/DateRangePicker.vue'
+import {
+  combineLocalDate,
+  isDateOnlyString,
+  toDateInput,
+  toTimeInput,
+} from '@/utils/fullcalendar'
 
 const props = defineProps<{
   open: boolean
@@ -27,8 +33,10 @@ const deleteError = ref('')
 const form = reactive({
   title: '',
   description: '',
-  due: '',
-  start: '',
+  startDate: '',
+  endDate: '',
+  startTime: '',
+  endTime: '',
   priority: 0,
   completed: false,
   etag: '',
@@ -47,14 +55,29 @@ const priorityOptions = computed(() => {
   return options.sort((a, b) => a.value - b.value)
 })
 
-function toInputValue(raw: string): string {
+function splitTodoValue(raw: string): { date: string; time: string } {
   if (!raw) {
-    return ''
+    return { date: '', time: '' }
   }
   if (isDateOnlyString(raw)) {
-    return `${raw}T00:00`
+    return { date: raw, time: '' }
   }
-  return toDateTimeLocal(raw)
+  const date = new Date(raw)
+  if (Number.isNaN(date.getTime())) {
+    return { date: '', time: '' }
+  }
+  return { date: toDateInput(date), time: toTimeInput(date) }
+}
+
+function combineForSubmit(dateStr: string, timeStr: string): string {
+  if (!dateStr) {
+    return ''
+  }
+  if (!timeStr) {
+    return dateStr
+  }
+  const value = combineLocalDate(dateStr, timeStr)
+  return value ? value.toISOString() : ''
 }
 
 function resetForm(todo: TodoItem | null) {
@@ -64,19 +87,32 @@ function resetForm(todo: TodoItem | null) {
     Object.assign(form, {
       title: '',
       description: '',
-      due: '',
-      start: '',
+      startDate: '',
+      endDate: '',
+      startTime: '',
+      endTime: '',
       priority: 0,
       completed: false,
       etag: '',
     })
     return
   }
+  const start = splitTodoValue(todo.start)
+  const due = splitTodoValue(todo.due)
+  let startDate = start.date || due.date
+  let endDate = due.date || start.date
+  if (startDate && endDate && endDate < startDate) {
+    const tmp = startDate
+    startDate = endDate
+    endDate = tmp
+  }
   Object.assign(form, {
     title: todo.title || '',
     description: todo.description || '',
-    due: toInputValue(todo.due),
-    start: toInputValue(todo.start),
+    startDate,
+    endDate,
+    startTime: start.time,
+    endTime: due.time,
     priority: todo.priority || 0,
     completed: Boolean(todo.completed),
     etag: todo.etag || '',
@@ -100,15 +136,35 @@ function close() {
   emit('close')
 }
 
-function inputDateTime(value: string): string {
-  if (!value) {
-    return ''
+function validateAndBuildDates(): { start: string; due: string } | null {
+  if (!form.startDate) {
+    return { start: '', due: '' }
   }
-  const date = new Date(value)
-  if (Number.isNaN(date.getTime())) {
-    return ''
+  const dateStart = form.startDate
+  const dateEnd = form.endDate || form.startDate
+  if (dateEnd < dateStart) {
+    error.value = t('todos.errors.invalidRange')
+    return null
   }
-  return date.toISOString()
+  const checkStart = combineLocalDate(dateStart, form.startTime || '00:00')
+  const checkEnd = combineLocalDate(dateEnd, form.endTime || '23:59')
+  if (!checkStart || !checkEnd) {
+    error.value = t('todos.errors.invalidRange')
+    return null
+  }
+  if (dateStart === dateEnd && form.startTime && form.endTime && form.endTime < form.startTime) {
+    error.value = t('todos.errors.invalidRange')
+    return null
+  }
+  if (checkEnd.getTime() < checkStart.getTime()) {
+    error.value = t('todos.errors.invalidRange')
+    return null
+  }
+  // 单日且未填写开始时间时，仅设置截止日期，符合待办常见用法
+  const start =
+    dateStart === dateEnd && !form.startTime ? '' : combineForSubmit(dateStart, form.startTime)
+  const due = combineForSubmit(dateEnd, form.endTime)
+  return { start, due }
 }
 
 async function submit() {
@@ -117,11 +173,15 @@ async function submit() {
     error.value = t('todos.errors.titleRequired')
     return
   }
+  const dates = validateAndBuildDates()
+  if (!dates) {
+    return
+  }
   const payload: TodoInput = {
     title: form.title.trim(),
     description: form.description.trim(),
-    start: inputDateTime(form.start),
-    due: inputDateTime(form.due),
+    start: dates.start,
+    due: dates.due,
     priority: form.priority,
     completed: form.completed,
   }
@@ -205,20 +265,36 @@ async function confirmDelete() {
             />
           </div>
 
-          <div class="grid gap-3 sm:grid-cols-2">
+          <div>
+            <label class="mb-1.5 block text-sm text-content-2">{{ t('todos.dateRange') }}</label>
+            <DateRangePicker
+              :start-date="form.startDate"
+              :end-date="form.endDate"
+              :title="form.title || t('todos.newTitle')"
+              clearable
+              @update:start-date="form.startDate = $event"
+              @update:end-date="form.endDate = $event"
+              @clear="
+                form.startTime = '';
+                form.endTime = '';
+              "
+            />
+            <p class="mt-1.5 text-xs text-content-3">{{ t('todos.dateHint') }}</p>
+          </div>
+          <div v-if="form.startDate" class="grid gap-3 sm:grid-cols-2">
             <div>
-              <label class="mb-1.5 block text-sm text-content-2">{{ t('todos.due') }}</label>
+              <label class="mb-1.5 block text-sm text-content-2">{{ t('todos.startTime') }}</label>
               <input
-                v-model="form.due"
-                type="datetime-local"
+                v-model="form.startTime"
+                type="time"
                 class="h-10 w-full rounded-lg border border-line bg-page px-3 text-sm outline-none focus:border-primary"
               />
             </div>
             <div>
-              <label class="mb-1.5 block text-sm text-content-2">{{ t('todos.start') }}</label>
+              <label class="mb-1.5 block text-sm text-content-2">{{ t('todos.dueTime') }}</label>
               <input
-                v-model="form.start"
-                type="datetime-local"
+                v-model="form.endTime"
+                type="time"
                 class="h-10 w-full rounded-lg border border-line bg-page px-3 text-sm outline-none focus:border-primary"
               />
             </div>

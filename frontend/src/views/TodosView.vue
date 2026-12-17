@@ -15,6 +15,7 @@ import {
   fullCalendarLocales,
   fullCalendarPlugins,
   isDateOnlyString,
+  parseLocalDate,
 } from '@/utils/fullcalendar'
 
 const { t, locale } = useI18n()
@@ -50,23 +51,50 @@ function todoToEvent(todo: TodoItem): EventInput | null {
   if (todo.completed && !showCompleted.value) {
     return null
   }
-  const raw = todo.due || todo.start
-  if (!raw) {
+  const startRaw = todo.start
+  const dueRaw = todo.due
+  if (!startRaw && !dueRaw) {
     return null
   }
-  const allDay = isDateOnlyString(raw)
-  let start: Date | string = raw
-  let end: Date | string | undefined
-  if (allDay) {
+  const startIsDate = Boolean(startRaw && isDateOnlyString(startRaw))
+  const dueIsDate = Boolean(dueRaw && isDateOnlyString(dueRaw))
+  let allDay = false
+  let start: Date | string
+  let end: Date | string
+
+  if (startRaw && dueRaw && startIsDate && dueIsDate) {
+    allDay = true
+    const first = startRaw <= dueRaw ? startRaw : dueRaw
+    const last = startRaw <= dueRaw ? dueRaw : startRaw
+    start = first
+    end = addDaysToDateString(last, 1)
+  } else if ((!startRaw || !dueRaw) && (startIsDate || dueIsDate)) {
+    const raw = (startRaw || dueRaw) as string
+    allDay = true
+    start = raw
     end = addDaysToDateString(raw, 1)
   } else {
-    const startDate = new Date(raw)
-    if (Number.isNaN(startDate.getTime())) {
+    const parse = (raw: string): Date | null => {
+      if (isDateOnlyString(raw)) {
+        return parseLocalDate(raw)
+      }
+      const parsed = new Date(raw)
+      return Number.isNaN(parsed.getTime()) ? null : parsed
+    }
+    const startDate = parse((startRaw || dueRaw) as string)
+    const dueDate = parse((dueRaw || startRaw) as string)
+    if (!startDate || !dueDate) {
       return null
     }
+    let endDate = dueDate
+    if (endDate.getTime() <= startDate.getTime()) {
+      endDate = new Date(startDate.getTime() + 30 * 60 * 1000)
+    }
+    allDay = false
     start = startDate
-    end = new Date(startDate.getTime() + 30 * 60 * 1000)
+    end = endDate
   }
+
   return {
     id: `todo-${todo.id}`,
     title: todo.title,
