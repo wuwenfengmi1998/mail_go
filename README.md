@@ -42,6 +42,10 @@ The web UI is responsive: a three-pane layout (top navigation + folder sidebar +
 |-------|---------------|
 | ![Login](docs/screenshots/emerald/light/login.png) | ![Admin console](docs/screenshots/emerald/light/admin.png) |
 
+| Contacts | Calendar | Tasks |
+|----------|----------|-------|
+| ![Contacts](docs/screenshots/emerald/light/contacts.png) | ![Calendar](docs/screenshots/emerald/light/calendar.png) | ![Tasks](docs/screenshots/emerald/light/todos.png) |
+
 ### Color themes
 
 | Mode | Emerald | Indigo | Orange | Blue |

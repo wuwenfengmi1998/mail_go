@@ -42,6 +42,10 @@ Web 前端采用响应式布局：桌面端为顶部导航 + 左侧文件夹栏 
 |------|----------|
 | ![登录](docs/screenshots/emerald/light/login.png) | ![管理后台](docs/screenshots/emerald/light/admin.png) |
 
+| 通讯录 | 日历 | 待办事项 |
+|--------|------|----------|
+| ![通讯录](docs/screenshots/emerald/light/contacts.png) | ![日历](docs/screenshots/emerald/light/calendar.png) | ![待办事项](docs/screenshots/emerald/light/todos.png) |
+
 ### 主题预览
 
 | 模式 | 翡翠绿 Emerald | 靛蓝 Indigo | 橙色 Orange | 蓝色 Blue |
