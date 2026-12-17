@@ -93,6 +93,21 @@ export function getMessage(id: number): Promise<MessageDetail> {
   return request<MessageDetail>(`/messages/${id}`)
 }
 
+export type CalendarInviteAction = 'accept' | 'tentative' | 'decline'
+
+export function respondCalendarInvite(
+  id: number,
+  action: CalendarInviteAction,
+): Promise<{ response: string; uid: string }> {
+  return request<{ response: string; uid: string }>(
+    `/messages/${id}/calendar-invite/respond`,
+    {
+      method: 'POST',
+      body: JSON.stringify({ action }),
+    },
+  )
+}
+
 export function deleteMessage(id: number): Promise<{ action: 'trashed' | 'purged' }> {
   return request<{ action: 'trashed' | 'purged' }>(`/messages/${id}`, { method: 'DELETE' })
 }

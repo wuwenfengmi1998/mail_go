@@ -60,6 +60,11 @@ type DavStore interface {
 	ListCorrespondenceHeaders(userID uint, afterID uint) ([]db.Message, error)
 	GetCollectedSyncState(userID uint) (uint, error)
 	SetCollectedSyncState(userID uint, lastMessageID uint) error
+
+	// GetCalendarInviteResponse 返回用户对某个日历事件 UID 的最新回复。
+	GetCalendarInviteResponse(userID uint, uid string) (partStat string, sequence int, found bool, err error)
+	// SetCalendarInviteResponse 幂等保存用户的日历邀请回复。
+	SetCalendarInviteResponse(userID uint, uid, partStat string, messageID uint, sequence int) error
 }
 
 type davStoreGorm struct {
@@ -444,4 +449,31 @@ func (s *davStoreGorm) SetCollectedSyncState(userID uint, lastMessageID uint) er
 		Columns:   []clause.Column{{Name: "user_id"}},
 		DoUpdates: clause.AssignmentColumns([]string{"last_message_id", "updated_at"}),
 	}).Create(&state).Error
+}
+
+func (s *davStoreGorm) GetCalendarInviteResponse(userID uint, uid string) (string, int, bool, error) {
+	var row db.CalendarInviteResponse
+	err := s.db.Where("user_id = ? AND uid = ?", userID, uid).First(&row).Error
+	if errors.Is(err, gorm.ErrRecordNotFound) {
+		return "", 0, false, nil
+	}
+	if err != nil {
+		return "", 0, false, err
+	}
+	return row.PartStat, row.Sequence, true, nil
+}
+
+func (s *davStoreGorm) SetCalendarInviteResponse(userID uint, uid, partStat string, messageID uint, sequence int) error {
+	row := db.CalendarInviteResponse{
+		UserID:        userID,
+		UID:           uid,
+		PartStat:      partStat,
+		LastMessageID: messageID,
+		Sequence:      sequence,
+		UpdatedAt:     time.Now().UTC(),
+	}
+	return s.db.Clauses(clause.OnConflict{
+		Columns:   []clause.Column{{Name: "user_id"}, {Name: "uid"}},
+		DoUpdates: clause.AssignmentColumns([]string{"partstat", "last_message_id", "sequence", "updated_at"}),
+	}).Create(&row).Error
 }

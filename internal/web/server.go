@@ -237,6 +237,7 @@ func (ws *WebServer) registerRoutes() {
 		authed.PUT("/messages/move", mailHandler.MoveMessages)
 		authed.GET("/messages/:id", mailHandler.View)
 		authed.GET("/messages/:id/reply-chain", mailHandler.ReplyChain)
+		authed.POST("/messages/:id/calendar-invite/respond", mailHandler.RespondInvitation)
 		authed.DELETE("/messages/:id", mailHandler.Delete)
 		authed.POST("/messages/:id/restore", mailHandler.Restore)
 		authed.DELETE("/messages/:id/permanent", mailHandler.Purge)

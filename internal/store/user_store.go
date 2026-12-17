@@ -181,6 +181,9 @@ func (s *userStoreGorm) Delete(id uint) error {
 		if err := tx.Where("user_id = ?", id).Delete(&db.DavCollectedState{}).Error; err != nil {
 			return err
 		}
+		if err := tx.Where("user_id = ?", id).Delete(&db.CalendarInviteResponse{}).Error; err != nil {
+			return err
+		}
 		var davCollectionIDs []uint
 		if err := tx.Model(&db.DavCollection{}).Where("user_id = ?", id).Pluck("id", &davCollectionIDs).Error; err != nil {
 			return err

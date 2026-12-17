@@ -8,6 +8,7 @@ import AuthBadges from '@/components/common/AuthBadges.vue'
 import ConfirmDialog from '@/components/common/ConfirmDialog.vue'
 import UserAvatar from '@/components/common/UserAvatar.vue'
 import MailLayout from '@/components/layout/MailLayout.vue'
+import CalendarInviteCard from '@/components/mail/CalendarInviteCard.vue'
 import MailAttachments from '@/components/mail/MailAttachments.vue'
 import MailHistoryCard from '@/components/mail/MailHistoryCard.vue'
 import MailReplyChainCard from '@/components/mail/MailReplyChainCard.vue'
@@ -284,6 +285,17 @@ function resizeFrame() {
           <div class="mt-4">
             <AuthBadges :message="message" />
           </div>
+        </div>
+
+        <div
+          v-if="message.calendar_invite"
+          class="border-b border-line px-5 py-4 sm:px-7"
+        >
+          <CalendarInviteCard
+            :invite="message.calendar_invite"
+            :message-id="message.id"
+            @responded="load"
+          />
         </div>
 
         <MailAttachments

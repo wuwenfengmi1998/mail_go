@@ -73,3 +73,4 @@ var _ = db.DavCollection{}
 var _ = db.DavResource{}
 var _ = db.DavChange{}
 var _ = db.DavCollectedState{}
+var _ = db.CalendarInviteResponse{}
