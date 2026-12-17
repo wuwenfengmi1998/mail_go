@@ -32,7 +32,7 @@ func newTestStores(t *testing.T) (*store.Stores, *gorm.DB) {
 	if err != nil {
 		t.Fatalf("open sqlite: %v", err)
 	}
-	if err := gdb.AutoMigrate(&db.User{}, &db.Domain{}, &db.Message{}, &db.Attachment{}, &db.BanEntry{}, &db.OutboundMessage{}, &db.ProtocolLog{}, &db.Mailbox{}, &db.MailboxState{}, &db.ForwardingRule{}, &db.AutoReplyRule{}, &db.AutoClassifyRule{}, &db.WebSession{}); err != nil {
+	if err := gdb.AutoMigrate(&db.User{}, &db.Domain{}, &db.Message{}, &db.Attachment{}, &db.BanEntry{}, &db.OutboundMessage{}, &db.ProtocolLog{}, &db.Mailbox{}, &db.MailboxState{}, &db.ForwardingRule{}, &db.AutoReplyRule{}, &db.AutoClassifyRule{}, &db.WebSession{}, &db.DavCollection{}, &db.DavResource{}, &db.DavChange{}); err != nil {
 		t.Fatalf("migrate: %v", err)
 	}
 	return store.NewStores(gdb), gdb

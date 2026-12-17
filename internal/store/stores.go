@@ -26,6 +26,7 @@ type Stores struct {
 	WebSessions  WebSessionStore
 	Unmatched    UnmatchedMailStore
 	Avatar       AvatarStore
+	Dav          DavStore
 }
 
 // NewStores creates a new Stores instance with all GORM-backed implementations.
@@ -47,6 +48,7 @@ func NewStores(database *gorm.DB) *Stores {
 		WebSessions:  newWebSessionStore(database),
 		Unmatched:    newUnmatchedMailStore(database),
 		Avatar:       newAvatarStore(database),
+		Dav:          newDavStore(database),
 	}
 }
 
@@ -67,3 +69,6 @@ var _ = db.UnmatchedMessage{}
 var _ = db.UnmatchedAttachment{}
 var _ = db.UnmatchedMailboxState{}
 var _ = db.AvatarSetting{}
+var _ = db.DavCollection{}
+var _ = db.DavResource{}
+var _ = db.DavChange{}

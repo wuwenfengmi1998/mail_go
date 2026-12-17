@@ -8,6 +8,7 @@ The web UI is responsive: a three-pane layout (top navigation + folder sidebar +
 ## Features
 
 - **Mail protocols**: SMTP (send), IMAP (sync), POP3 (receive), all with TLS support
+- **CalDAV / CardDAV**: calendar events and to-dos (VEVENT / VTODO) plus contacts (vCard), reusing the existing Web port and account password (HTTP Basic over HTTPS) — ready for Thunderbird, no extra port required
 - **Inbound sender authentication**: SPF / DKIM / DMARC verification for anonymous inbound mail, with results written to `Authentication-Results` and shown in the web mail view. In the default `tag` mode external senders are only tagged (no rejection, to avoid breaking forwarded mail), while mail whose From domain is a configured local domain must pass aligned SPF or DKIM and is otherwise rejected (550; 451 on temporary verification failures). Rejected copies are captured in the admin debug mailbox when debug capture is enabled. Disable everything with `[smtp] inbound_auth = "off"`
 - **External delivery**: authenticated users can send mail to external addresses (Gmail/Outlook, etc.), with a built-in outbound queue, **concurrent worker pool delivery** (default 4 workers + max 2 concurrent connections per recipient domain), direct MX delivery, STARTTLS, exponential backoff retry, bounce notifications and DKIM signing
 - **Multi-language UI (i18n)**: Chinese / English / Japanese, selectable in user settings (or auto-follow the browser language via Accept-Language; English is the fallback), covering all user and admin pages, 12-hour time formats (AM/PM) and error messages
@@ -444,6 +445,38 @@ MAILGO_ADMIN_PASSWORD="$(openssl rand -base64 12)" ./mailgo
 This variable only takes effect when the admin account is first created (ignored if the account already exists);
 either way, the password must be changed on first login.
 
+### 10. CalDAV / CardDAV (Thunderbird Calendar, Contacts, Tasks)
+
+CalDAV (RFC 4791) and CardDAV (RFC 6352) are mounted on the existing Web server port — no extra port or configuration is needed.
+Authentication uses the mailbox address and password via HTTP Basic (HTTPS only, except loopback debugging).
+On first access each user gets an auto-created default calendar `Calendar` (supporting both `VEVENT` and `VTODO`) and address book `Contacts`.
+
+**Thunderbird setup** (replace the domain with yours):
+
+- Calendar / Tasks: `https://mail.example.com/dav/cal/`, username = full mailbox address (e.g. `kevin@example.com`), password = mailbox password.
+  The default calendar appears automatically; its to-dos are shown in Thunderbird's Tasks view.
+- Contacts: `https://mail.example.com/dav/card/`, same credentials.
+
+`https://mail.example.com/.well-known/caldav` and `/carddav` also work (301 redirects to the paths above).
+Make sure the reverse proxy passes the `Authorization` header and WebDAV methods (`PROPFIND`, `REPORT`, `PUT`, `DELETE`, `MKCOL`, etc.) through;
+set `client_max_body_size` to at least `4m` if you use Nginx (the per-resource limit is 2 MB).
+
+**Auto-discovery when the mailbox domain differs from the Web host** (e.g. `kevin@lmve.net` with Web at `mail.lmve.net`):
+clients discover using the mailbox domain `lmve.net`, so either:
+
+1. Add SRV records on `lmve.net` pointing to `mail.lmve.net:443`:
+   ```
+   _caldavs._tcp.lmve.net.  IN SRV 0 1 443 mail.lmve.net.
+   _carddavs._tcp.lmve.net. IN SRV 0 1 443 mail.lmve.net.
+   ```
+2. Or redirect `https://lmve.net/.well-known/caldav` and `/.well-known/carddav` to
+   `https://mail.lmve.net/.well-known/caldav` / `carddav` (requires a valid HTTPS certificate for `lmve.net`).
+
+Without auto-discovery, configure `https://mail.lmve.net/dav/cal/` and `https://mail.lmve.net/dav/card/` manually in Thunderbird.
+
+Current scope: no web UI for calendar/contacts management, no shared calendars, no meeting-invitation scheduling or free-busy queries;
+DAV data is removed when the user is deleted.
+
 ---
 
 ## Port Quick Reference
@@ -453,7 +486,7 @@ either way, the password must be changed on first login.
 | SMTP | 25 | 465 | Mail sending |
 | IMAP | 143 | 993 | Mailbox sync |
 | POP3 | 110 | 995 | Mail retrieval |
-| Web | 8080 | — | Web UI (Unix socket supported) |
+| Web | 8080 | — | Web UI + CalDAV/CardDAV (`/dav/`, Unix socket supported) |
 
 ---
 

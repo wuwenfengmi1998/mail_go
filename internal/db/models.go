@@ -407,3 +407,60 @@ type AvatarSetting struct {
 
 // TableName specifies the table name for AvatarSetting.
 func (AvatarSetting) TableName() string { return "avatar_settings" }
+
+// DAV 集合类型。
+const (
+	DavKindCalendar    = "calendar"
+	DavKindAddressBook = "addressbook"
+)
+
+// DavCollection 是用户的日历（CalDAV）或通讯录（CardDAV）集合。
+// Revision 在集合内任意资源变更时递增，用作 ctag 与 sync-collection
+// 同步令牌的版本号。
+type DavCollection struct {
+	ID                  uint      `gorm:"primaryKey" json:"id"`
+	UserID              uint      `gorm:"not null;uniqueIndex:idx_dav_collections_user_kind_name,priority:1" json:"user_id"`
+	Kind                string    `gorm:"size:16;not null;uniqueIndex:idx_dav_collections_user_kind_name,priority:2" json:"kind"`
+	Name                string    `gorm:"size:128;not null;uniqueIndex:idx_dav_collections_user_kind_name,priority:3" json:"name"`
+	DisplayName         string    `gorm:"size:255" json:"display_name"`
+	Description         string    `gorm:"size:1024" json:"description"`
+	Color               string    `gorm:"size:32" json:"color"`
+	SupportedComponents string    `gorm:"size:255" json:"supported_components"`
+	Revision            uint      `gorm:"not null;default:0" json:"revision"`
+	CreatedAt           time.Time `json:"created_at"`
+	UpdatedAt           time.Time `json:"updated_at"`
+}
+
+// TableName specifies the table name for DavCollection.
+func (DavCollection) TableName() string { return "dav_collections" }
+
+// DavResource 是集合下的一个日历对象（iCalendar）或联系人卡片（vCard）。
+// 原始文本整份保存，避免解析再序列化丢失扩展属性。
+type DavResource struct {
+	ID           uint      `gorm:"primaryKey" json:"id"`
+	CollectionID uint      `gorm:"not null;uniqueIndex:idx_dav_resources_collection_name,priority:1;index:idx_dav_resources_collection_uid,priority:1" json:"collection_id"`
+	ResourceName string    `gorm:"size:255;not null;uniqueIndex:idx_dav_resources_collection_name,priority:2" json:"resource_name"`
+	UID          string    `gorm:"size:255;index:idx_dav_resources_collection_uid,priority:2" json:"uid"`
+	ETag         string    `gorm:"size:128;not null" json:"etag"`
+	ContentType  string    `gorm:"size:64" json:"content_type"`
+	Data         string    `gorm:"type:mediumtext;not null" json:"-"`
+	Size         int64     `gorm:"not null;default:0" json:"size"`
+	CreatedAt    time.Time `json:"created_at"`
+	UpdatedAt    time.Time `json:"updated_at"`
+}
+
+// TableName specifies the table name for DavResource.
+func (DavResource) TableName() string { return "dav_resources" }
+
+// DavChange 记录集合的资源变更历史，用于 sync-collection 增量同步。
+type DavChange struct {
+	ID           uint      `gorm:"primaryKey" json:"id"`
+	CollectionID uint      `gorm:"not null;index:idx_dav_changes_collection_revision,priority:1" json:"collection_id"`
+	Revision     uint      `gorm:"not null;index:idx_dav_changes_collection_revision,priority:2" json:"revision"`
+	ResourceName string    `gorm:"size:255;not null" json:"resource_name"`
+	Deleted      bool      `gorm:"not null;default:false" json:"deleted"`
+	CreatedAt    time.Time `json:"created_at"`
+}
+
+// TableName specifies the table name for DavChange.
+func (DavChange) TableName() string { return "dav_changes" }

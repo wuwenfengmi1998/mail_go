@@ -14,6 +14,7 @@ import (
 
 	"mail_go/config"
 	"mail_go/internal/connhub"
+	"mail_go/internal/dav"
 	"mail_go/internal/events"
 	"mail_go/internal/imap_server"
 	"mail_go/internal/outbound"
@@ -301,6 +302,42 @@ func (ws *WebServer) registerRoutes() {
 	// OAuth2 服务端跳转：保留旧路径，避免已配置的回调地址失效。
 	ws.engine.GET("/auth/oauth2", authHandler.OAuth2Start)
 	ws.engine.GET("/auth/oauth2/callback", authHandler.OAuth2Callback)
+
+	// CalDAV / CardDAV：复用现有 Web 端口，使用 HTTP Basic 认证。
+	davServer := dav.NewServer(ws.stores, ws.banCfg)
+	serveDAV := func(h http.Handler) gin.HandlerFunc {
+		return func(c *gin.Context) {
+			req := c.Request.WithContext(dav.WithClientIP(c.Request.Context(), c.ClientIP()))
+			h.ServeHTTP(c.Writer, req)
+		}
+	}
+	calDAV := serveDAV(davServer.CalDAVHandler())
+	cardDAV := serveDAV(davServer.CardDAVHandler())
+	// Gin 的 Any 不包含 WebDAV 方法（PROPFIND/REPORT/MKCOL 等），需逐个注册。
+	davMethods := []string{
+		http.MethodGet, http.MethodHead, http.MethodPost, http.MethodPut,
+		http.MethodDelete, http.MethodOptions, http.MethodPatch,
+		"PROPFIND", "PROPPATCH", "REPORT", "MKCOL", "COPY", "MOVE",
+	}
+	registerDAV := func(path string, h gin.HandlerFunc) {
+		for _, method := range davMethods {
+			ws.engine.Handle(method, path, h)
+		}
+	}
+	registerDAV("/dav/cal", calDAV)
+	registerDAV("/dav/cal/*path", calDAV)
+	registerDAV("/dav/card", cardDAV)
+	registerDAV("/dav/card/*path", cardDAV)
+	wellKnownCal := func(c *gin.Context) {
+		c.Redirect(http.StatusMovedPermanently, "/dav/cal/")
+	}
+	wellKnownCard := func(c *gin.Context) {
+		c.Redirect(http.StatusMovedPermanently, "/dav/card/")
+	}
+	for _, method := range []string{http.MethodGet, http.MethodHead, http.MethodOptions, "PROPFIND"} {
+		ws.engine.Handle(method, "/.well-known/caldav", wellKnownCal)
+		ws.engine.Handle(method, "/.well-known/carddav", wellKnownCard)
+	}
 
 	// SPA History 路由回退
 	ws.engine.NoRoute(ws.serveSPA)

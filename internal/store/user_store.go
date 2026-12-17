@@ -178,6 +178,21 @@ func (s *userStoreGorm) Delete(id uint) error {
 		if err := tx.Where("user_id = ?", id).Delete(&db.AutoClassifyRule{}).Error; err != nil {
 			return err
 		}
+		var davCollectionIDs []uint
+		if err := tx.Model(&db.DavCollection{}).Where("user_id = ?", id).Pluck("id", &davCollectionIDs).Error; err != nil {
+			return err
+		}
+		if len(davCollectionIDs) > 0 {
+			if err := tx.Where("collection_id IN ?", davCollectionIDs).Delete(&db.DavChange{}).Error; err != nil {
+				return err
+			}
+			if err := tx.Where("collection_id IN ?", davCollectionIDs).Delete(&db.DavResource{}).Error; err != nil {
+				return err
+			}
+			if err := tx.Where("id IN ?", davCollectionIDs).Delete(&db.DavCollection{}).Error; err != nil {
+				return err
+			}
+		}
 		return tx.Delete(&db.User{}, id).Error
 	})
 }

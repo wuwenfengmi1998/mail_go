@@ -8,6 +8,7 @@ Web 前端采用响应式布局：桌面端为顶部导航 + 左侧文件夹栏 
 ## 功能特性
 
 - **邮件协议**：SMTP（发送）、IMAP（同步）、POP3（收取），均支持 TLS 加密
+- **CalDAV / CardDAV**：日历与待办事项（VEVENT / VTODO）、联系人（vCard）同步，复用现有 Web 端口与账号密码（HTTP Basic + HTTPS），Thunderbird 可直接接入；无需额外端口
 - **入站发件人认证**：对匿名入站邮件执行 SPF / DKIM / DMARC 校验，结果写入 `Authentication-Results` 头并在 Web 邮件详情中展示；默认 `tag` 模式下外域邮件只标记不拒收（避免误伤转发邮件），但 From 域为已配置本地域时必须通过对齐的 SPF 或 DKIM 校验，否则拒收（550；临时校验失败为 451），开启收件调试时拒收副本会进入后台调试邮件。可用 `[smtp] inbound_auth = "off"` 完全关闭
 - **外部投递**：认证用户可向外部邮箱（Gmail/Outlook 等）发送邮件，内置外发队列、**并发 worker 池投递**（默认 4 线程 + 每收件域并发上限 2）、MX 直投、STARTTLS、指数退避重试、退信通知与 DKIM 签名
 - **多语言界面（i18n）**：中文 / 英文 / 日文，在「设置」页可选择界面语言（或自动跟随浏览器 Accept-Language，英语兜底），覆盖全部用户页与管理后台、12 小时制时间与错误提示
@@ -434,6 +435,41 @@ MAILGO_ADMIN_PASSWORD="$(openssl rand -base64 12)" ./mailgo
 该变量仅在首次创建管理员账户时生效（账户已存在则忽略）；无论哪种方式，
 首次登录都会强制修改密码。
 
+### 10. CalDAV / CardDAV（Thunderbird 日历、联系人、待办）
+
+CalDAV（RFC 4791）与 CardDAV（RFC 6352）挂载在现有 Web 服务的同一端口上（无需新开端口，也不需要额外配置），
+使用邮箱地址与密码做 HTTP Basic 认证（仅 HTTPS，或本机回环调试时允许 HTTP）。每个用户首次访问时会自动创建：
+
+- 默认日历 `Calendar`（同时支持事件 `VEVENT` 与待办 `VTODO`）
+- 默认通讯录 `Contacts`
+
+**Thunderbird 配置**（服务器地址示例，请替换为你的域名）：
+
+- 日历 / 待办：`https://mail.example.com/dav/cal/`，用户名填写完整邮箱（如 `kevin@example.com`），密码为邮箱密码。
+  日历列表中会自动出现默认日历，任务页（Tasks）会显示其中的待办事项。
+- 通讯录：`https://mail.example.com/dav/card/`，用户名与密码同上。
+
+也可以填写 `https://mail.example.com/.well-known/caldav` / `carddav`，服务会 301 跳转到上述地址。
+Nginx / Caddy 反向代理只需保证 `Authorization` 头与 WebDAV 方法（`PROPFIND`、`REPORT`、`PUT`、`DELETE`、`MKCOL` 等）
+正常透传；建议将 `client_max_body_size` 设置为至少 `4m`（默认单个日历对象/联系人上限 2 MB）。
+
+**邮箱域名与 Web 域名不同时的自动发现**（例如邮箱 `kevin@lmve.net`，Web 为 `mail.lmve.net`）：
+客户端按邮箱域名 `lmve.net` 发起发现，需要二者之一：
+
+1. 在 `lmve.net` 添加 SRV 记录指向 `mail.lmve.net:443`：
+   ```
+   _caldavs._tcp.lmve.net.  IN SRV 0 1 443 mail.lmve.net.
+   _carddavs._tcp.lmve.net. IN SRV 0 1 443 mail.lmve.net.
+   ```
+2. 或在 `https://lmve.net` 上把 `/.well-known/caldav`、`/.well-known/carddav` 301 跳转到
+   `https://mail.lmve.net/.well-known/caldav`、`https://mail.lmve.net/.well-known/carddav`
+   （需要 `lmve.net` 的有效 HTTPS 证书）。
+
+不配置自动发现时直接在 Thunderbird 中手动填写 `https://mail.lmve.net/dav/cal/`、`https://mail.lmve.net/dav/card/` 同样可用。
+
+当前范围：不支持 WebUI 管理日历/联系人、共享日历、会议邀请调度与 free-busy 查询；仅提供协议接口与默认集合，
+删除用户时其 DAV 数据会一并清理。
+
 ---
 
 ## 端口速查
@@ -443,7 +479,7 @@ MAILGO_ADMIN_PASSWORD="$(openssl rand -base64 12)" ./mailgo
 | SMTP | 25 | 465 | 邮件发送 |
 | IMAP | 143 | 993 | 邮箱同步 |
 | POP3 | 110 | 995 | 邮件收取 |
-| Web | 8080 | — | Web 界面（可配 Unix socket） |
+| Web | 8080 | — | Web 界面 + CalDAV/CardDAV（`/dav/`，可配 Unix socket） |
 
 ---
 
