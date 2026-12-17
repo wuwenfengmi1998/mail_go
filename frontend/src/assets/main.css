@@ -144,3 +144,43 @@
 .rich-editor-fill .ql-editor {
   height: 100%;
 }
+
+/* FullCalendar v7 classic 主题：映射到应用主题变量 */
+html .pim-calendar {
+  --fc-classic-primary: var(--app-primary);
+  --fc-classic-primary-foreground: var(--app-on-primary);
+  --fc-classic-button: var(--app-surface);
+  --fc-classic-button-border: var(--app-line);
+  --fc-classic-button-foreground: var(--app-content-1);
+  --fc-classic-button-strong: var(--app-page);
+  --fc-classic-button-strong-border: var(--app-line);
+  --fc-classic-button-outline: var(--app-line);
+  --fc-classic-event: var(--app-primary);
+  --fc-classic-event-contrast: var(--app-on-primary);
+  --fc-classic-background: var(--app-surface);
+  --fc-classic-faint: color-mix(in srgb, var(--app-content-1) 4%, transparent);
+  --fc-classic-muted: color-mix(in srgb, var(--app-content-1) 8%, transparent);
+  --fc-classic-strong: color-mix(in srgb, var(--app-content-1) 16%, transparent);
+  --fc-classic-foreground: var(--app-content-1);
+  --fc-classic-faint-foreground: var(--app-content-3);
+  --fc-classic-muted-foreground: var(--app-content-3);
+  --fc-classic-border: var(--app-line);
+  --fc-classic-strong-border: var(--app-content-3);
+  --fc-classic-highlight: color-mix(in srgb, var(--app-primary) 14%, transparent);
+  --fc-classic-today: color-mix(in srgb, var(--app-primary) 10%, transparent);
+  --fc-classic-now: #ef4444;
+  --fc-classic-border-style: solid;
+  --fc-classic-button-radius: 9999px;
+  --fc-classic-event-radius: 6px;
+  --fc-classic-toolbar-title-font-size: 18px;
+  --fc-classic-toolbar-title-font-weight: 600;
+  --fc-classic-toolbar-gap: 8px;
+  --fc-classic-button-font-size: 13px;
+  --fc-classic-button-padding: 6px 12px;
+  font-size: 14px;
+  color: var(--app-content-1);
+}
+
+html .pim-calendar .fc-list-day-cushion {
+  background: var(--app-page);
+}

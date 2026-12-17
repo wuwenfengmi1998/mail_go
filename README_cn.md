@@ -8,7 +8,8 @@ Web 前端采用响应式布局：桌面端为顶部导航 + 左侧文件夹栏 
 ## 功能特性
 
 - **邮件协议**：SMTP（发送）、IMAP（同步）、POP3（收取），均支持 TLS 加密
-- **CalDAV / CardDAV**：日历与待办事项（VEVENT / VTODO）、联系人（vCard）同步，复用现有 Web 端口与账号密码（HTTP Basic + HTTPS），Thunderbird 可直接接入；无需额外端口
+- **CalDAV / CardDAV 与 WebUI 日程管理**：日历与待办事项（VEVENT / VTODO）、联系人（vCard）同步，复用现有 Web 端口与账号密码（HTTP Basic + HTTPS），Thunderbird 可直接接入；无需额外端口
+- **WebUI 通讯录 / 日历 / 待办**：左侧栏提供入口。通讯录支持增删查改、搜索、分页、批量删除与详情查看；日历与待办使用 FullCalendar 组件展示与操作（点击/拖选创建、编辑、删除、重复事件、拖拽调整、完成勾选），与 CalDAV/CardDAV 共用同一份数据
 - **入站发件人认证**：对匿名入站邮件执行 SPF / DKIM / DMARC 校验，结果写入 `Authentication-Results` 头并在 Web 邮件详情中展示；默认 `tag` 模式下外域邮件只标记不拒收（避免误伤转发邮件），但 From 域为已配置本地域时必须通过对齐的 SPF 或 DKIM 校验，否则拒收（550；临时校验失败为 451），开启收件调试时拒收副本会进入后台调试邮件。可用 `[smtp] inbound_auth = "off"` 完全关闭
 - **外部投递**：认证用户可向外部邮箱（Gmail/Outlook 等）发送邮件，内置外发队列、**并发 worker 池投递**（默认 4 线程 + 每收件域并发上限 2）、MX 直投、STARTTLS、指数退避重试、退信通知与 DKIM 签名
 - **多语言界面（i18n）**：中文 / 英文 / 日文，在「设置」页可选择界面语言（或自动跟随浏览器 Accept-Language，英语兜底），覆盖全部用户页与管理后台、12 小时制时间与错误提示
@@ -467,7 +468,10 @@ Nginx / Caddy 反向代理只需保证 `Authorization` 头与 WebDAV 方法（`P
 
 不配置自动发现时直接在 Thunderbird 中手动填写 `https://mail.lmve.net/dav/cal/`、`https://mail.lmve.net/dav/card/` 同样可用。
 
-当前范围：不支持 WebUI 管理日历/联系人、共享日历、会议邀请调度与 free-busy 查询；仅提供协议接口与默认集合，
+WebUI 中左侧栏「管理后台」上方提供 **通讯录 / 日历 / 待办事项** 入口：通讯录支持搜索、分页、增删查改、批量删除与详情查看；
+日历与待办事项使用 FullCalendar 组件实现，数据与 CalDAV/CardDAV 默认集合共用。
+
+当前范围：仅操作默认日历与默认通讯录；共享日历、会议邀请调度、free-busy 查询与多集合管理暂不支持。
 删除用户时其 DAV 数据会一并清理。
 
 ---

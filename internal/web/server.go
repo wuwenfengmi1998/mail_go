@@ -177,6 +177,7 @@ func (ws *WebServer) registerRoutes() {
 	autoClassifyHandler := handlers.NewAutoClassifyHandler(ws.stores)
 	eventHandler := handlers.NewEventHandler(ws.eventHub)
 	avatarHandler := handlers.NewAvatarHandler(ws.stores)
+	pimHandler := handlers.NewPIMHandler(ws.stores)
 	adminHandler := handlers.NewAdminHandler(ws.stores, ws.storage, filepath.Join(ws.storageCfg.BaseDir, "tls", "domains"), ws.caddyDataDir, ws.outbound, ws.cfg.ProtocolLogKeepDays, ws.hub, webTZ)
 
 	ws.engine.Use(middleware.SecurityHeaders())
@@ -244,6 +245,26 @@ func (ws *WebServer) registerRoutes() {
 		authed.GET("/attachments/:id", mailHandler.DownloadAttachment)
 		authed.GET("/attachments/:id/preview", mailHandler.PreviewAttachment)
 		authed.GET("/avatar", avatarHandler.Proxy)
+
+		// 通讯录 / 日历事件 / 待办事项（与 CalDAV / CardDAV 共用数据）
+		authed.GET("/contacts", pimHandler.ListContacts)
+		authed.POST("/contacts", pimHandler.CreateContact)
+		authed.POST("/contacts/batch-delete", pimHandler.BatchDeleteContacts)
+		authed.GET("/contacts/:id", pimHandler.GetContact)
+		authed.PUT("/contacts/:id", pimHandler.UpdateContact)
+		authed.DELETE("/contacts/:id", pimHandler.DeleteContact)
+
+		authed.GET("/calendar/events", pimHandler.ListEvents)
+		authed.POST("/calendar/events", pimHandler.CreateEvent)
+		authed.GET("/calendar/events/:id", pimHandler.GetEvent)
+		authed.PUT("/calendar/events/:id", pimHandler.UpdateEvent)
+		authed.DELETE("/calendar/events/:id", pimHandler.DeleteEvent)
+
+		authed.GET("/calendar/todos", pimHandler.ListTodos)
+		authed.POST("/calendar/todos", pimHandler.CreateTodo)
+		authed.GET("/calendar/todos/:id", pimHandler.GetTodo)
+		authed.PUT("/calendar/todos/:id", pimHandler.UpdateTodo)
+		authed.DELETE("/calendar/todos/:id", pimHandler.DeleteTodo)
 
 		admin := authed.Group("/admin")
 		admin.Use(middleware.AdminMiddleware())

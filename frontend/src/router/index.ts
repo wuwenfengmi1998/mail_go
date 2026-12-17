@@ -58,6 +58,24 @@ const router = createRouter({
       component: () => import('@/views/SettingsView.vue'),
       meta: { requiresAuth: true },
     },
+    {
+      path: '/contacts',
+      name: 'contacts',
+      component: () => import('@/views/ContactsView.vue'),
+      meta: { requiresAuth: true },
+    },
+    {
+      path: '/calendar',
+      name: 'calendar',
+      component: () => import('@/views/CalendarView.vue'),
+      meta: { requiresAuth: true },
+    },
+    {
+      path: '/todos',
+      name: 'todos',
+      component: () => import('@/views/TodosView.vue'),
+      meta: { requiresAuth: true },
+    },
     // 旧路径兼容
     { path: '/inbox', redirect: { name: 'folder', params: { name: 'INBOX' } } },
     {

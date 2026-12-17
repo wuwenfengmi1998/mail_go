@@ -11,6 +11,37 @@ const { t } = useI18n()
 const auth = useAuthStore()
 const folders = useFoldersStore()
 
+const pimLinks = [
+  {
+    name: 'contacts',
+    labelKey: 'contacts.title',
+    iconPaths: [
+      'M16 21v-2a4 4 0 0 0-4-4H6a4 4 0 0 0-4 4v2',
+      'M9 11a4 4 0 1 0 0-8 4 4 0 0 0 0 8z',
+      'M22 21v-2a4 4 0 0 0-3-3.87',
+      'M16 3.13a4 4 0 0 1 0 7.75',
+    ],
+  },
+  {
+    name: 'calendar',
+    labelKey: 'calendar.title',
+    iconPaths: [
+      'M8 2v4',
+      'M16 2v4',
+      'M3 10h18',
+      'M5 4h14a2 2 0 0 1 2 2v14a2 2 0 0 1-2 2H5a2 2 0 0 1-2-2V6a2 2 0 0 1 2-2z',
+    ],
+  },
+  {
+    name: 'todos',
+    labelKey: 'todos.title',
+    iconPaths: [
+      'M9 11l3 3L22 4',
+      'M21 12v7a2 2 0 0 1-2 2H5a2 2 0 0 1-2-2V5a2 2 0 0 1 2-2h11',
+    ],
+  },
+]
+
 onMounted(() => {
   // 每次进入邮箱页面都刷新文件夹统计（未读数/总数可能已被其他客户端改变）
   void folders.load(true)
@@ -41,12 +72,35 @@ watch(
 
         <div class="rounded-2xl border border-line bg-surface p-2.5 shadow-sm">
           <FolderNav :active-name="String(route.params.name ?? '')" />
+          <div class="mt-2 space-y-0.5 border-t border-line pt-2">
+            <RouterLink
+              v-for="link in pimLinks"
+              :key="link.name"
+              :to="{ name: link.name }"
+              class="flex items-center gap-2.5 rounded-lg px-3 py-2 text-sm transition-colors"
+              :class="
+                route.name === link.name
+                  ? 'bg-primary/10 font-medium text-primary'
+                  : 'text-content-2 hover:bg-page hover:text-primary'
+              "
+            >
+              <svg class="h-4.5 w-4.5 shrink-0" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true">
+                <path v-for="(path, index) in link.iconPaths" :key="index" :d="path" />
+              </svg>
+              {{ t(link.labelKey) }}
+            </RouterLink>
+          </div>
           <div v-if="auth.isAdmin" class="mt-2 border-t border-line pt-2">
             <RouterLink
               :to="{ name: 'admin-dashboard' }"
-              class="flex items-center gap-2.5 rounded-lg px-3 py-2 text-sm text-content-2 transition-colors hover:bg-page hover:text-primary"
+              class="flex items-center gap-2.5 rounded-lg px-3 py-2 text-sm transition-colors"
+              :class="
+                route.name === 'admin-dashboard'
+                  ? 'bg-primary/10 font-medium text-primary'
+                  : 'text-content-2 hover:bg-page hover:text-primary'
+              "
             >
-              <svg class="h-4.5 w-4.5" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round">
+              <svg class="h-4.5 w-4.5 shrink-0" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round">
                 <path d="M12 22s8-4 8-10V5l-8-3-8 3v7c0 6 8 10 8 10z" />
               </svg>
               {{ t('header.admin') }}

@@ -152,6 +152,120 @@ export interface ReplyChainPage {
   next_offset: number
 }
 
+export interface ContactField {
+  type: string
+  value: string
+}
+
+export interface ContactAddress {
+  street: string
+  city: string
+  region: string
+  postal_code: string
+  country: string
+}
+
+export interface Contact {
+  id: number
+  uid: string
+  etag: string
+  fn: string
+  family_name: string
+  given_name: string
+  nickname: string
+  emails: ContactField[]
+  phones: ContactField[]
+  organization: string
+  title: string
+  address: ContactAddress
+  birthday: string
+  url: string
+  note: string
+  updated_at: string
+}
+
+export interface ContactInput {
+  fn: string
+  family_name: string
+  given_name: string
+  nickname: string
+  emails: ContactField[]
+  phones: ContactField[]
+  organization: string
+  title: string
+  address: ContactAddress
+  birthday: string
+  url: string
+  note: string
+  etag?: string
+}
+
+export interface CalendarEvent {
+  id: number
+  uid: string
+  etag: string
+  title: string
+  description: string
+  location: string
+  start: string
+  end: string
+  all_day: boolean
+  rrule: string
+  recurring: boolean
+  updated_at: string
+}
+
+export interface CalendarEventInput {
+  title: string
+  description: string
+  location: string
+  start: string
+  end: string
+  all_day: boolean
+  rrule: string
+  etag?: string
+}
+
+export interface CalendarEventOccurrence {
+  id: string
+  resource_id: number
+  title: string
+  description: string
+  location: string
+  start: string
+  end: string
+  all_day: boolean
+  rrule?: string
+  recurring: boolean
+  occurrence_start?: string
+}
+
+export interface TodoItem {
+  id: number
+  uid: string
+  etag: string
+  title: string
+  description: string
+  start: string
+  due: string
+  status: string
+  percent_complete: number
+  priority: number
+  completed: boolean
+  completed_at: string
+  updated_at: string
+}
+
+export interface TodoInput {
+  title: string
+  description: string
+  start: string
+  due: string
+  priority: number
+  completed: boolean
+  etag?: string
+}
+
 export interface Paginated<T> {
   items: T[]
   total: number

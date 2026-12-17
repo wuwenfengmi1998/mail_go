@@ -44,9 +44,13 @@ type DavStore interface {
 
 	ListResources(collectionID uint) ([]db.DavResource, error)
 	GetResource(collectionID uint, resourceName string) (*db.DavResource, error)
+	// GetResourceByID 按资源 ID 查询并校验所属集合属于 userID，返回资源与集合。
+	GetResourceByID(userID uint, kind string, id uint) (*db.DavResource, *db.DavCollection, error)
 	// PutResource 在事务内校验条件请求与 UID 唯一性，写入资源并记录变更。
 	PutResource(in DavPutInput) (*db.DavResource, error)
 	DeleteResource(userID uint, kind, collectionName, resourceName string) error
+	// DeleteResources 在一个事务内批量删除集合内资源并记录变更，返回实际删除数量。
+	DeleteResources(userID uint, kind, collectionName string, resourceNames []string) (int, error)
 	// ListChangesSince 返回集合中 revision 大于 since 的变更，按 revision 升序。
 	ListChangesSince(collectionID uint, since uint) ([]db.DavChange, error)
 }
@@ -172,6 +176,24 @@ func (s *davStoreGorm) GetResource(collectionID uint, resourceName string) (*db.
 		return nil, err
 	}
 	return &res, nil
+}
+
+func (s *davStoreGorm) GetResourceByID(userID uint, kind string, id uint) (*db.DavResource, *db.DavCollection, error) {
+	var res db.DavResource
+	if err := s.db.First(&res, id).Error; err != nil {
+		if errors.Is(err, gorm.ErrRecordNotFound) {
+			return nil, nil, ErrDavNotFound
+		}
+		return nil, nil, err
+	}
+	var coll db.DavCollection
+	if err := s.db.Where("id = ? AND user_id = ? AND kind = ?", res.CollectionID, userID, kind).First(&coll).Error; err != nil {
+		if errors.Is(err, gorm.ErrRecordNotFound) {
+			return nil, nil, ErrDavNotFound
+		}
+		return nil, nil, err
+	}
+	return &res, &coll, nil
 }
 
 // etagHeaderMatches 判断 If-Match/If-None-Match 头是否与当前 ETag 匹配。
@@ -321,6 +343,62 @@ func (s *davStoreGorm) DeleteResource(userID uint, kind, collectionName, resourc
 		}
 		return tx.Create(change).Error
 	})
+}
+
+func (s *davStoreGorm) DeleteResources(userID uint, kind, collectionName string, resourceNames []string) (int, error) {
+	deleted := 0
+	if len(resourceNames) == 0 {
+		return 0, nil
+	}
+	err := s.db.Transaction(func(tx *gorm.DB) error {
+		var coll db.DavCollection
+		if err := tx.Where("user_id = ? AND kind = ? AND name = ?", userID, kind, collectionName).First(&coll).Error; err != nil {
+			if errors.Is(err, gorm.ErrRecordNotFound) {
+				return ErrDavNotFound
+			}
+			return err
+		}
+		revision := coll.Revision
+		seen := make(map[string]bool, len(resourceNames))
+		for _, name := range resourceNames {
+			if name == "" || seen[name] {
+				continue
+			}
+			seen[name] = true
+			var res db.DavResource
+			if err := tx.Where("collection_id = ? AND resource_name = ?", coll.ID, name).First(&res).Error; err != nil {
+				if errors.Is(err, gorm.ErrRecordNotFound) {
+					continue
+				}
+				return err
+			}
+			revision++
+			if err := tx.Delete(&db.DavResource{}, res.ID).Error; err != nil {
+				return err
+			}
+			change := &db.DavChange{
+				CollectionID: coll.ID,
+				Revision:     revision,
+				ResourceName: name,
+				Deleted:      true,
+			}
+			if err := tx.Create(change).Error; err != nil {
+				return err
+			}
+			deleted++
+		}
+		if deleted > 0 {
+			if err := tx.Model(&db.DavCollection{}).Where("id = ?", coll.ID).
+				Update("revision", revision).Error; err != nil {
+				return err
+			}
+		}
+		return nil
+	})
+	if err != nil {
+		return 0, err
+	}
+	return deleted, nil
 }
 
 func (s *davStoreGorm) ListChangesSince(collectionID uint, since uint) ([]db.DavChange, error) {

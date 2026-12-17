@@ -141,6 +141,27 @@ function logout() {
             class="absolute right-0 top-full mt-2 w-44 overflow-hidden rounded-xl border border-line bg-surface py-1 shadow-lg"
           >
             <RouterLink
+              :to="{ name: 'contacts' }"
+              class="block px-4 py-2 text-sm text-content-2 transition-colors hover:bg-page hover:text-primary"
+              @click="menuOpen = false"
+            >
+              {{ t('header.contacts') }}
+            </RouterLink>
+            <RouterLink
+              :to="{ name: 'calendar' }"
+              class="block px-4 py-2 text-sm text-content-2 transition-colors hover:bg-page hover:text-primary"
+              @click="menuOpen = false"
+            >
+              {{ t('header.calendar') }}
+            </RouterLink>
+            <RouterLink
+              :to="{ name: 'todos' }"
+              class="block px-4 py-2 text-sm text-content-2 transition-colors hover:bg-page hover:text-primary"
+              @click="menuOpen = false"
+            >
+              {{ t('header.todos') }}
+            </RouterLink>
+            <RouterLink
               :to="{ name: 'settings' }"
               class="block px-4 py-2 text-sm text-content-2 transition-colors hover:bg-page hover:text-primary"
               @click="menuOpen = false"

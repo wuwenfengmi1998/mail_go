@@ -8,7 +8,8 @@ The web UI is responsive: a three-pane layout (top navigation + folder sidebar +
 ## Features
 
 - **Mail protocols**: SMTP (send), IMAP (sync), POP3 (receive), all with TLS support
-- **CalDAV / CardDAV**: calendar events and to-dos (VEVENT / VTODO) plus contacts (vCard), reusing the existing Web port and account password (HTTP Basic over HTTPS) — ready for Thunderbird, no extra port required
+- **CalDAV / CardDAV & WebUI PIM**: calendar events and to-dos (VEVENT / VTODO) plus contacts (vCard), reusing the existing Web port and account password (HTTP Basic over HTTPS) — ready for Thunderbird, no extra port required
+- **WebUI Contacts / Calendar / Tasks**: entries in the left sidebar. Contacts support CRUD, search, pagination, batch delete and a detail view; calendar and tasks are powered by FullCalendar (click/drag to create, edit, delete, recurring events, drag/resize, completion toggle) and share the same DAV data
 - **Inbound sender authentication**: SPF / DKIM / DMARC verification for anonymous inbound mail, with results written to `Authentication-Results` and shown in the web mail view. In the default `tag` mode external senders are only tagged (no rejection, to avoid breaking forwarded mail), while mail whose From domain is a configured local domain must pass aligned SPF or DKIM and is otherwise rejected (550; 451 on temporary verification failures). Rejected copies are captured in the admin debug mailbox when debug capture is enabled. Disable everything with `[smtp] inbound_auth = "off"`
 - **External delivery**: authenticated users can send mail to external addresses (Gmail/Outlook, etc.), with a built-in outbound queue, **concurrent worker pool delivery** (default 4 workers + max 2 concurrent connections per recipient domain), direct MX delivery, STARTTLS, exponential backoff retry, bounce notifications and DKIM signing
 - **Multi-language UI (i18n)**: Chinese / English / Japanese, selectable in user settings (or auto-follow the browser language via Accept-Language; English is the fallback), covering all user and admin pages, 12-hour time formats (AM/PM) and error messages
@@ -474,8 +475,11 @@ clients discover using the mailbox domain `lmve.net`, so either:
 
 Without auto-discovery, configure `https://mail.lmve.net/dav/cal/` and `https://mail.lmve.net/dav/card/` manually in Thunderbird.
 
-Current scope: no web UI for calendar/contacts management, no shared calendars, no meeting-invitation scheduling or free-busy queries;
-DAV data is removed when the user is deleted.
+The WebUI exposes **Contacts / Calendar / Tasks** entries above "Admin" in the left sidebar: contacts support search, pagination, CRUD,
+batch delete and details; calendar and tasks use FullCalendar and share the default CalDAV/CardDAV collections.
+
+Current scope: only the default calendar and default address book are managed; shared calendars, meeting-invitation scheduling,
+free-busy queries and multi-collection management are not supported yet. DAV data is removed when the user is deleted.
 
 ---
 
