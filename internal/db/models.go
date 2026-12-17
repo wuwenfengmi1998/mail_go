@@ -464,3 +464,13 @@ type DavChange struct {
 
 // TableName specifies the table name for DavChange.
 func (DavChange) TableName() string { return "dav_changes" }
+
+// DavCollectedState 记录每个用户「集合通讯录」已同步到的邮件 ID 水位。
+type DavCollectedState struct {
+	UserID        uint      `gorm:"primaryKey" json:"user_id"`
+	LastMessageID uint      `gorm:"not null;default:0" json:"last_message_id"`
+	UpdatedAt     time.Time `json:"updated_at"`
+}
+
+// TableName specifies the table name for DavCollectedState.
+func (DavCollectedState) TableName() string { return "dav_collected_states" }

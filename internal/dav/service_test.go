@@ -127,6 +127,107 @@ func TestPIMContactsCRUDAndPreserveUnknownFields(t *testing.T) {
 	}
 }
 
+func TestPIMCollectedContactsSync(t *testing.T) {
+	_, stores, user := newDAVTestServer(t)
+	svc := NewPIMService(stores)
+
+	now := time.Now().UTC()
+	seed := func(folder, from, to, cc string, at time.Time) {
+		t.Helper()
+		msg := &db.Message{
+			UserID: user.ID, Folder: folder, FromAddr: from, ToAddr: to, CcAddr: cc, Date: at,
+		}
+		if err := stores.Mails.Create(msg); err != nil {
+			t.Fatalf("create message: %v", err)
+		}
+	}
+	seed("Sent", "kevin@lmve.net", "Alice Smith <alice@example.net>, bob@example.net", "carol@example.net", now.Add(-2*time.Hour))
+	seed("Sent", "kevin@lmve.net", "alice@example.net", "", now.Add(-1*time.Hour))
+	seed("Sent", "kevin@lmve.net", "kevin@lmve.net, not-an-email", "", now.Add(-30*time.Minute))
+	seed("INBOX", "Dave <dave@example.net>", "kevin@lmve.net", "", now)
+	seed("INBOX", "kevin@lmve.net", "kevin@lmve.net", "", now)
+	seed("Junk", "junk@example.net", "kevin@lmve.net", "", now)
+	// 其他用户的往来地址不能出现在当前用户的集合通讯录
+	seedOther := &db.Message{UserID: user.ID + 99, Folder: "Sent", ToAddr: "secret@example.net", Date: now}
+	if err := stores.Mails.Create(seedOther); err != nil {
+		t.Fatal(err)
+	}
+
+	contacts, err := svc.ListContactsInBook(user.ID, AddressBookCollected, "")
+	if err != nil {
+		t.Fatalf("ListContactsInBook collected: %v", err)
+	}
+	if len(contacts) != 4 {
+		t.Fatalf("collected contacts = %+v, want 4", contacts)
+	}
+	byEmail := map[string]ContactDTO{}
+	for _, c := range contacts {
+		if len(c.Emails) != 1 {
+			t.Fatalf("collected contact should have one email: %+v", c)
+		}
+		byEmail[strings.ToLower(c.Emails[0].Value)] = c
+	}
+	for _, want := range []struct{ email, name string }{
+		{"alice@example.net", "Alice Smith"},
+		{"bob@example.net", "bob@example.net"},
+		{"carol@example.net", "carol@example.net"},
+		{"dave@example.net", "Dave"},
+	} {
+		c, ok := byEmail[want.email]
+		if !ok {
+			t.Fatalf("missing collected email %s in %+v", want.email, byEmail)
+		}
+		if c.FN != want.name {
+			t.Fatalf("collected %s name = %q, want %q", want.email, c.FN, want.name)
+		}
+	}
+	if _, ok := byEmail["kevin@lmve.net"]; ok {
+		t.Fatal("own email should be excluded from collected contacts")
+	}
+	if _, ok := byEmail["junk@example.net"]; ok {
+		t.Fatal("junk folder sender should be excluded")
+	}
+	if _, ok := byEmail["secret@example.net"]; ok {
+		t.Fatal("other user's correspondent leaked into collected contacts")
+	}
+
+	// 幂等：再次同步不新增/不改变 revision
+	coll, err := stores.Dav.GetCollection(user.ID, db.DavKindAddressBook, AddressBookCollected)
+	if err != nil {
+		t.Fatal(err)
+	}
+	revBefore := coll.Revision
+	if err := svc.SyncCollectedContacts(user.ID); err != nil {
+		t.Fatalf("second sync: %v", err)
+	}
+	coll, _ = stores.Dav.GetCollection(user.ID, db.DavKindAddressBook, AddressBookCollected)
+	if coll.Revision != revBefore {
+		t.Fatalf("idempotent sync changed revision: %d -> %d", revBefore, coll.Revision)
+	}
+
+	// 增量同步新增邮件，并为之前无显示名的地址补全姓名
+	seed("INBOX", "Eve <eve@example.net>", "kevin@lmve.net", "", now.Add(time.Minute))
+	seed("Sent", "kevin@lmve.net", "Bob Jones <bob@example.net>", "", now.Add(2*time.Minute))
+	found, err := svc.ListContactsInBook(user.ID, AddressBookCollected, "eve")
+	if err != nil || len(found) != 1 || found[0].FN != "Eve" || found[0].Emails[0].Value != "eve@example.net" {
+		t.Fatalf("incremental collected sync eve = %+v, err=%v", found, err)
+	}
+	bob, err := svc.ListContactsInBook(user.ID, AddressBookCollected, "bob@example.net")
+	if err != nil || len(bob) != 1 || bob[0].FN != "Bob Jones" {
+		t.Fatalf("bob display name should update to Bob Jones: %+v err=%v", bob, err)
+	}
+
+	// 其他用户无法通过集合通讯录读取
+	domain, _ := stores.Domains.GetByName("lmve.net")
+	other := &db.User{Username: "other", PasswordHash: "x", DomainID: domain.ID, IsActive: true}
+	if err := stores.Users.Create(other); err != nil {
+		t.Fatal(err)
+	}
+	if _, err := svc.GetContactInBook(other.ID, bob[0].ID, AddressBookCollected); !errors.Is(err, store.ErrDavNotFound) {
+		t.Fatalf("cross-user collected get err = %v", err)
+	}
+}
+
 func TestPIMEventsCRUDRecurrenceAndValidation(t *testing.T) {
 	_, stores, user := newDAVTestServer(t)
 	svc := NewPIMService(stores)

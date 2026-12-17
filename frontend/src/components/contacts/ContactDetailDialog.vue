@@ -8,6 +8,7 @@ import { avatarStyle, formatDateTime } from '@/utils/format'
 const props = defineProps<{
   open: boolean
   contact: Contact | null
+  readonly?: boolean
 }>()
 
 const emit = defineEmits<{
@@ -174,7 +175,10 @@ function addressLines(contact: Contact): string[] {
           </div>
         </div>
 
-        <div class="flex flex-wrap justify-end gap-2 border-t border-line px-5 py-3">
+        <div
+          v-if="!readonly"
+          class="flex flex-wrap justify-end gap-2 border-t border-line px-5 py-3"
+        >
           <button
             type="button"
             class="h-9 rounded-full border border-line px-4 text-sm text-red-500 transition-colors hover:border-red-400 hover:bg-red-500/10"

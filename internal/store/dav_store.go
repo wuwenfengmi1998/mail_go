@@ -8,6 +8,7 @@ import (
 	"mail_go/internal/db"
 
 	"gorm.io/gorm"
+	"gorm.io/gorm/clause"
 )
 
 // DAV store errors.
@@ -53,6 +54,12 @@ type DavStore interface {
 	DeleteResources(userID uint, kind, collectionName string, resourceNames []string) (int, error)
 	// ListChangesSince 返回集合中 revision 大于 since 的变更，按 revision 升序。
 	ListChangesSince(collectionID uint, since uint) ([]db.DavChange, error)
+
+	// ListCorrespondenceHeaders 返回用户 Sent/INBOX 中 id 大于 afterID 的邮件头，
+	// 用于增量同步集合通讯录。
+	ListCorrespondenceHeaders(userID uint, afterID uint) ([]db.Message, error)
+	GetCollectedSyncState(userID uint) (uint, error)
+	SetCollectedSyncState(userID uint, lastMessageID uint) error
 }
 
 type davStoreGorm struct {
@@ -406,4 +413,35 @@ func (s *davStoreGorm) ListChangesSince(collectionID uint, since uint) ([]db.Dav
 	err := s.db.Where("collection_id = ? AND revision > ?", collectionID, since).
 		Order("revision ASC, id ASC").Find(&changes).Error
 	return changes, err
+}
+
+func (s *davStoreGorm) ListCorrespondenceHeaders(userID uint, afterID uint) ([]db.Message, error) {
+	var messages []db.Message
+	err := s.db.Select("id", "folder", "from_addr", "to_addr", "cc_addr", "date", "created_at").
+		Where("user_id = ? AND folder IN ? AND id > ?", userID, []string{"Sent", "INBOX"}, afterID).
+		Order("id ASC").Find(&messages).Error
+	return messages, err
+}
+
+func (s *davStoreGorm) GetCollectedSyncState(userID uint) (uint, error) {
+	var state db.DavCollectedState
+	if err := s.db.Where("user_id = ?", userID).First(&state).Error; err != nil {
+		if errors.Is(err, gorm.ErrRecordNotFound) {
+			return 0, nil
+		}
+		return 0, err
+	}
+	return state.LastMessageID, nil
+}
+
+func (s *davStoreGorm) SetCollectedSyncState(userID uint, lastMessageID uint) error {
+	state := db.DavCollectedState{
+		UserID:        userID,
+		LastMessageID: lastMessageID,
+		UpdatedAt:     time.Now().UTC(),
+	}
+	return s.db.Clauses(clause.OnConflict{
+		Columns:   []clause.Column{{Name: "user_id"}},
+		DoUpdates: clause.AssignmentColumns([]string{"last_message_id", "updated_at"}),
+	}).Create(&state).Error
 }

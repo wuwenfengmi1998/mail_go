@@ -17,6 +17,7 @@ import (
 
 	"mail_go/internal/autoclassify"
 	"mail_go/internal/autoreply"
+	"mail_go/internal/dav"
 	"mail_go/internal/db"
 	"mail_go/internal/forwarding"
 	"mail_go/internal/imap_server"
@@ -176,13 +177,15 @@ type recipientDTO struct {
 	Email string `json:"email"`
 }
 
-// recipientCandidate 汇总同一地址的历史使用情况与站内目录信息。
+// recipientCandidate 汇总同一地址的历史使用情况、通讯录与站内目录信息。
 type recipientCandidate struct {
 	Name        string
 	Email       string
 	LastUsed    time.Time
 	Count       int
 	HasHistory  bool
+	InContacts  bool
+	InCollected bool
 	InDirectory bool
 }
 
@@ -399,7 +402,53 @@ func (h *MailHandler) Recipients(c *gin.Context) {
 		candidates[key] = &recipientCandidate{Email: email, InDirectory: true}
 	}
 
+	// 合并默认通讯录与集合通讯录中的邮箱；读取失败不影响历史/目录补全。
+	pim := dav.NewPIMService(h.stores)
+	if contacts, err := pim.ListContacts(userID, query); err != nil {
+		log.Printf("web: 加载通讯录收件人建议失败 user=%d: %v", userID, err)
+	} else {
+		addContactCandidates(candidates, contacts, query, false)
+	}
+	if collected, err := pim.ListContactsInBook(userID, dav.AddressBookCollected, query); err != nil {
+		log.Printf("web: 加载集合通讯录收件人建议失败 user=%d: %v", userID, err)
+	} else {
+		addContactCandidates(candidates, collected, query, true)
+	}
+
 	ok(c, gin.H{"items": rankRecipients(candidates, query)})
+}
+
+// addContactCandidates 把通讯录联系人的所有邮箱加入候选表；仅当联系人
+// 姓名或邮箱匹配查询关键字时加入，避免因电话/备注命中带入无关邮箱。
+func addContactCandidates(candidates map[string]*recipientCandidate, contacts []dav.ContactDTO, query string, collected bool) {
+	lowerQuery := strings.ToLower(strings.TrimSpace(query))
+	for _, contact := range contacts {
+		name := strings.TrimSpace(contact.FN)
+		for _, field := range contact.Emails {
+			email := strings.TrimSpace(field.Value)
+			if !isLikelyEmail(email) {
+				continue
+			}
+			emailLower := strings.ToLower(email)
+			nameLower := strings.ToLower(name)
+			if lowerQuery != "" && !strings.Contains(emailLower, lowerQuery) && !strings.Contains(nameLower, lowerQuery) {
+				continue
+			}
+			key := emailLower
+			candidate, exists := candidates[key]
+			if !exists {
+				candidate = &recipientCandidate{Email: email, Name: name}
+				candidates[key] = candidate
+			} else if candidate.Name == "" && name != "" {
+				candidate.Name = name
+			}
+			if collected {
+				candidate.InCollected = true
+			} else {
+				candidate.InContacts = true
+			}
+		}
+	}
 }
 
 // messageTime 返回邮件排序/最近使用时间，Date 缺失时回退到入库时间。
@@ -530,6 +579,12 @@ func rankRecipients(candidates map[string]*recipientCandidate, query string) []r
 		}
 		if a.Count != b.Count {
 			return a.Count > b.Count
+		}
+		if a.InContacts != b.InContacts {
+			return a.InContacts
+		}
+		if a.InCollected != b.InCollected {
+			return a.InCollected
 		}
 		if a.InDirectory != b.InDirectory {
 			return a.InDirectory

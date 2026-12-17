@@ -34,7 +34,7 @@ func newDAVTestServer(t *testing.T) (*httptest.Server, *store.Stores, *db.User) 
 	if err != nil {
 		t.Fatalf("open sqlite: %v", err)
 	}
-	if err := gdb.AutoMigrate(&db.User{}, &db.Domain{}, &db.BanEntry{}, &db.DavCollection{}, &db.DavResource{}, &db.DavChange{}); err != nil {
+	if err := gdb.AutoMigrate(&db.User{}, &db.Domain{}, &db.Message{}, &db.BanEntry{}, &db.DavCollection{}, &db.DavResource{}, &db.DavChange{}, &db.DavCollectedState{}); err != nil {
 		t.Fatalf("migrate: %v", err)
 	}
 	stores := store.NewStores(gdb)

@@ -702,6 +702,8 @@ export default {
   contacts: {
     title: '通讯录',
     subtitle: '管理联系人信息',
+    books: { default: '通讯录', collected: '集合通讯录' },
+    collectedSubtitle: '自动收录曾经发送和接收过邮件的联系人地址',
     add: '新建联系人',
     newTitle: '新建联系人',
     editTitle: '编辑联系人',

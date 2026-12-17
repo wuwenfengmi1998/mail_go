@@ -702,6 +702,8 @@ export default {
   contacts: {
     title: '連絡先',
     subtitle: '連絡先を管理します',
+    books: { default: '連絡先', collected: '収集した連絡先' },
+    collectedSubtitle: '送受信したメールの宛先・差出人を自動収集します',
     add: '連絡先を追加',
     newTitle: '連絡先を追加',
     editTitle: '連絡先を編集',

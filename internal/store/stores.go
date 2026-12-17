@@ -72,3 +72,4 @@ var _ = db.AvatarSetting{}
 var _ = db.DavCollection{}
 var _ = db.DavResource{}
 var _ = db.DavChange{}
+var _ = db.DavCollectedState{}

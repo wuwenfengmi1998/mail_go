@@ -7,7 +7,7 @@ import {
   getContact,
   getContacts,
 } from '@/api/contacts'
-import type { Contact } from '@/api/types'
+import type { Contact, ContactBook } from '@/api/types'
 import ConfirmDialog from '@/components/common/ConfirmDialog.vue'
 import EmptyState from '@/components/common/EmptyState.vue'
 import PageHeader from '@/components/common/PageHeader.vue'
@@ -24,6 +24,7 @@ const { t } = useI18n()
 const items = ref<Contact[]>([])
 const total = ref(0)
 const page = ref(1)
+const book = ref<ContactBook>('default')
 const searchInput = ref('')
 const query = ref('')
 const loading = ref(false)
@@ -50,6 +51,12 @@ const batchError = ref('')
 let loadSeq = 0
 let searchTimer: ReturnType<typeof setTimeout> | undefined
 
+const isCollected = computed(() => book.value === 'collected')
+const pageSubtitle = computed(() =>
+  isCollected.value ? t('contacts.collectedSubtitle') : t('contacts.subtitle'),
+)
+const columnCount = computed(() => (isCollected.value ? 4 : 6))
+
 const allSelected = computed(
   () => items.value.length > 0 && items.value.every((item) => selectedIds.value.has(item.id)),
 )
@@ -67,7 +74,7 @@ async function load() {
   loading.value = true
   error.value = ''
   try {
-    const response = await getContacts(page.value, PAGE_SIZE, query.value)
+    const response = await getContacts(page.value, PAGE_SIZE, query.value, book.value)
     if (seq !== loadSeq) {
       return
     }
@@ -123,6 +130,22 @@ function goPage(value: number) {
   void load()
 }
 
+function switchBook(next: ContactBook) {
+  if (book.value === next) {
+    return
+  }
+  book.value = next
+  page.value = 1
+  query.value = ''
+  searchInput.value = ''
+  selectedIds.value = new Set()
+  notice.value = ''
+  error.value = ''
+  closeDetail()
+  formOpen.value = false
+  void load()
+}
+
 function toggleRow(id: number) {
   const next = new Set(selectedIds.value)
   if (next.has(id)) {
@@ -145,7 +168,7 @@ async function openDetail(id: number) {
   error.value = ''
   detailLoading.value = true
   try {
-    detailContact.value = await getContact(id)
+    detailContact.value = await getContact(id, book.value)
     detailOpen.value = true
   } catch (err) {
     error.value = err instanceof Error ? err.message : t('contacts.loadFailed')
@@ -241,10 +264,11 @@ function phoneSummary(contact: Contact): string {
 <template>
   <MailLayout>
     <section class="rounded-2xl bg-surface p-5 shadow-sm ring-1 ring-line sm:p-7">
-      <PageHeader :title="t('contacts.title')" :subtitle="t('contacts.subtitle')">
+      <PageHeader :title="t('contacts.title')" :subtitle="pageSubtitle">
         <template #actions>
           <span v-if="detailLoading" class="text-xs text-content-3">{{ t('common.loading') }}</span>
           <button
+            v-if="!isCollected"
             type="button"
             class="flex h-9 items-center rounded-full bg-primary px-4 text-sm font-medium text-on-primary transition-colors hover:bg-primary-hover"
             @click="openCreate"
@@ -253,6 +277,33 @@ function phoneSummary(contact: Contact): string {
           </button>
         </template>
       </PageHeader>
+
+      <div class="mt-4 inline-flex rounded-full border border-line bg-page p-1">
+        <button
+          type="button"
+          class="h-8 rounded-full px-4 text-sm transition-colors"
+          :class="
+            book === 'default'
+              ? 'bg-surface font-medium text-primary shadow-sm'
+              : 'text-content-2 hover:text-primary'
+          "
+          @click="switchBook('default')"
+        >
+          {{ t('contacts.books.default') }}
+        </button>
+        <button
+          type="button"
+          class="h-8 rounded-full px-4 text-sm transition-colors"
+          :class="
+            book === 'collected'
+              ? 'bg-surface font-medium text-primary shadow-sm'
+              : 'text-content-2 hover:text-primary'
+          "
+          @click="switchBook('collected')"
+        >
+          {{ t('contacts.books.collected') }}
+        </button>
+      </div>
 
       <div class="mt-5 flex flex-wrap items-center gap-2">
         <div class="flex h-9 min-w-0 flex-1 items-center gap-2 rounded-full border border-line bg-page px-3 sm:max-w-sm">
@@ -278,7 +329,7 @@ function phoneSummary(contact: Contact): string {
           </button>
         </div>
         <button
-          v-if="selectedCount > 0"
+          v-if="!isCollected && selectedCount > 0"
           type="button"
           class="h-9 rounded-full border border-red-400/70 px-4 text-sm text-red-500 transition-colors hover:bg-red-500/10"
           @click="openBatchDelete"
@@ -298,7 +349,7 @@ function phoneSummary(contact: Contact): string {
         <table class="w-full min-w-[760px] text-sm">
           <thead>
             <tr class="border-b border-line text-left text-xs text-content-3">
-              <th class="w-10 py-2 pr-2 font-medium">
+              <th v-if="!isCollected" class="w-10 py-2 pr-2 font-medium">
                 <input
                   ref="selectAllInput"
                   type="checkbox"
@@ -312,15 +363,15 @@ function phoneSummary(contact: Contact): string {
               <th class="py-2 pr-4 font-medium">{{ t('contacts.emails') }}</th>
               <th class="py-2 pr-4 font-medium">{{ t('contacts.phones') }}</th>
               <th class="py-2 pr-4 font-medium">{{ t('contacts.organization') }}</th>
-              <th class="py-2 font-medium">{{ t('common.actions') }}</th>
+              <th v-if="!isCollected" class="py-2 font-medium">{{ t('common.actions') }}</th>
             </tr>
           </thead>
           <tbody class="divide-y divide-line/70">
             <tr v-if="loading">
-              <td colspan="6" class="py-10 text-center text-content-3">{{ t('common.loading') }}</td>
+              <td :colspan="columnCount" class="py-10 text-center text-content-3">{{ t('common.loading') }}</td>
             </tr>
             <tr v-else-if="!items.length">
-              <td colspan="6">
+              <td :colspan="columnCount">
                 <EmptyState :text="query ? t('contacts.searchEmpty') : t('contacts.empty')" icon="📇" />
               </td>
             </tr>
@@ -331,7 +382,7 @@ function phoneSummary(contact: Contact): string {
                 class="cursor-pointer transition-colors hover:bg-page/70"
                 @click="openDetail(item.id)"
               >
-                <td class="py-3 pr-2" @click.stop>
+                <td v-if="!isCollected" class="py-3 pr-2" @click.stop>
                   <input
                     type="checkbox"
                     class="h-4 w-4 accent-[var(--app-primary)]"
@@ -359,7 +410,7 @@ function phoneSummary(contact: Contact): string {
                 <td class="max-w-[200px] truncate py-3 pr-4 text-content-2">
                   {{ [item.title, item.organization].filter(Boolean).join(' · ') || '—' }}
                 </td>
-                <td class="py-3" @click.stop>
+                <td v-if="!isCollected" class="py-3" @click.stop>
                   <div class="flex flex-wrap gap-1.5">
                     <button
                       type="button"
@@ -390,6 +441,7 @@ function phoneSummary(contact: Contact): string {
     <ContactDetailDialog
       :open="detailOpen && Boolean(detailContact)"
       :contact="detailContact"
+      :readonly="isCollected"
       @close="closeDetail"
       @edit="openEdit"
       @delete="requestDelete"

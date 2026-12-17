@@ -2,9 +2,12 @@ package dav
 
 import (
 	"bytes"
+	"crypto/sha256"
+	"encoding/hex"
 	"errors"
 	"fmt"
 	"log"
+	"net/mail"
 	"sort"
 	"strconv"
 	"strings"
@@ -30,7 +33,24 @@ func pimInvalid(key string, args ...interface{}) error {
 	return &PIMValidationError{Key: key, Args: args}
 }
 
-const pimDefaultCollection = "default"
+const (
+	pimDefaultCollection = "default"
+	// AddressBookDefault 是用户手动维护的默认通讯录集合名。
+	AddressBookDefault = "default"
+	// AddressBookCollected 是自动收录邮件往来地址的集合通讯录集合名。
+	AddressBookCollected = "collected"
+)
+
+func normalizeAddressBook(book string) string {
+	switch strings.ToLower(strings.TrimSpace(book)) {
+	case "", AddressBookDefault:
+		return AddressBookDefault
+	case AddressBookCollected:
+		return AddressBookCollected
+	default:
+		return strings.ToLower(strings.TrimSpace(book))
+	}
+}
 
 // PIMService 提供 WebUI 使用的联系人 / 日历事件 / 待办业务逻辑，
 // 与 CalDAV / CardDAV 共用同一份 DAV 资源与变更记录。
@@ -376,8 +396,45 @@ func (s *PIMService) contactDTO(res *db.DavResource) (ContactDTO, error) {
 	return dto, nil
 }
 
-func (s *PIMService) listContactResources(userID uint) (*db.DavCollection, []db.DavResource, error) {
-	coll, err := s.defaultCollection(userID, db.DavKindAddressBook)
+func (s *PIMService) ensureCollectedCollection(userID uint) (*db.DavCollection, error) {
+	if err := s.stores.Dav.EnsureDefaultCollections(userID); err != nil {
+		return nil, err
+	}
+	coll, err := s.stores.Dav.GetCollection(userID, db.DavKindAddressBook, AddressBookCollected)
+	if err == nil {
+		return coll, nil
+	}
+	if !errors.Is(err, store.ErrDavNotFound) {
+		return nil, err
+	}
+	newColl := &db.DavCollection{
+		UserID:      userID,
+		Kind:        db.DavKindAddressBook,
+		Name:        AddressBookCollected,
+		DisplayName: "Collected Addresses",
+	}
+	if err := s.stores.Dav.CreateCollection(newColl); err != nil {
+		if errors.Is(err, store.ErrDavConflict) {
+			return s.stores.Dav.GetCollection(userID, db.DavKindAddressBook, AddressBookCollected)
+		}
+		return nil, err
+	}
+	return newColl, nil
+}
+
+func (s *PIMService) listContactResources(userID uint, book string) (*db.DavCollection, []db.DavResource, error) {
+	book = normalizeAddressBook(book)
+	var (
+		coll *db.DavCollection
+		err  error
+	)
+	if book == AddressBookCollected {
+		coll, err = s.ensureCollectedCollection(userID)
+	} else if book == AddressBookDefault {
+		coll, err = s.defaultCollection(userID, db.DavKindAddressBook)
+	} else {
+		err = store.ErrDavNotFound
+	}
 	if err != nil {
 		return nil, nil, err
 	}
@@ -388,9 +445,21 @@ func (s *PIMService) listContactResources(userID uint) (*db.DavCollection, []db.
 	return coll, resources, nil
 }
 
-// ListContacts 返回过滤后的联系人列表（按显示名排序）。
+// ListContacts 返回默认通讯录中过滤后的联系人列表（按显示名排序）。
 func (s *PIMService) ListContacts(userID uint, query string) ([]ContactDTO, error) {
-	_, resources, err := s.listContactResources(userID)
+	return s.ListContactsInBook(userID, AddressBookDefault, query)
+}
+
+// ListContactsInBook 返回指定通讯录（default / collected）中的联系人列表。
+// 读取集合通讯录前会自动增量同步邮件往来地址。
+func (s *PIMService) ListContactsInBook(userID uint, book, query string) ([]ContactDTO, error) {
+	book = normalizeAddressBook(book)
+	if book == AddressBookCollected {
+		if err := s.SyncCollectedContacts(userID); err != nil {
+			return nil, err
+		}
+	}
+	_, resources, err := s.listContactResources(userID, book)
 	if err != nil {
 		return nil, err
 	}
@@ -442,13 +511,19 @@ func contactMatchesQuery(c ContactDTO, q string) bool {
 	return false
 }
 
-// GetContact 获取单个联系人。
+// GetContact 获取默认通讯录中的单个联系人。
 func (s *PIMService) GetContact(userID, id uint) (*ContactDTO, error) {
+	return s.GetContactInBook(userID, id, AddressBookDefault)
+}
+
+// GetContactInBook 获取指定通讯录中的单个联系人。
+func (s *PIMService) GetContactInBook(userID, id uint, book string) (*ContactDTO, error) {
+	book = normalizeAddressBook(book)
 	res, coll, err := s.stores.Dav.GetResourceByID(userID, db.DavKindAddressBook, id)
 	if err != nil {
 		return nil, err
 	}
-	if coll.Name != pimDefaultCollection {
+	if coll.Name != book {
 		return nil, store.ErrDavNotFound
 	}
 	dto, err := s.contactDTO(res)
@@ -596,6 +671,266 @@ func (s *PIMService) BatchDeleteContacts(userID uint, ids []uint) (int, error) {
 		}
 	}
 	return s.stores.Dav.DeleteResources(userID, db.DavKindAddressBook, pimDefaultCollection, names)
+}
+
+const collectedContactMarkerField = "X-MAILGO-COLLECTED"
+
+type correspondentAddress struct {
+	Name  string
+	Email string
+}
+
+func parseCorrespondentAddresses(raw string) []correspondentAddress {
+	raw = strings.TrimSpace(raw)
+	if raw == "" {
+		return nil
+	}
+	var out []correspondentAddress
+	if list, err := mail.ParseAddressList(raw); err == nil {
+		for _, addr := range list {
+			if strings.TrimSpace(addr.Address) != "" {
+				out = append(out, correspondentAddress{Name: strings.TrimSpace(addr.Name), Email: strings.TrimSpace(addr.Address)})
+			}
+		}
+		return out
+	}
+	parts := strings.FieldsFunc(raw, func(r rune) bool {
+		return r == ',' || r == ';' || r == '\n' || r == '\r'
+	})
+	for _, part := range parts {
+		part = strings.TrimSpace(part)
+		if part == "" {
+			continue
+		}
+		if addr, err := mail.ParseAddress(part); err == nil {
+			if strings.TrimSpace(addr.Address) != "" {
+				out = append(out, correspondentAddress{Name: strings.TrimSpace(addr.Name), Email: strings.TrimSpace(addr.Address)})
+			}
+			continue
+		}
+		if lt := strings.LastIndexByte(part, '<'); lt >= 0 {
+			if gt := strings.IndexByte(part[lt:], '>'); gt > 0 {
+				email := strings.TrimSpace(part[lt+1 : lt+gt])
+				if isLikelyEmailAddress(email) {
+					name := strings.Trim(strings.TrimSpace(part[:lt]), `"' `)
+					out = append(out, correspondentAddress{Name: name, Email: email})
+				}
+			}
+			continue
+		}
+		if isLikelyEmailAddress(part) {
+			out = append(out, correspondentAddress{Email: part})
+		}
+	}
+	return out
+}
+
+func isLikelyEmailAddress(value string) bool {
+	at := strings.IndexByte(value, '@')
+	if at <= 0 || at == len(value)-1 {
+		return false
+	}
+	return !strings.ContainsAny(value, " \t\r\n,;<>")
+}
+
+func collectedContactUID(emailKey string) string {
+	sum := sha256.Sum256([]byte(emailKey))
+	return "collected-" + hex.EncodeToString(sum[:16])
+}
+
+// SyncCollectedContacts 增量同步集合通讯录：把用户 Sent(To/Cc) 与
+// INBOX(From) 中曾经往来的邮箱写入 collected 通讯录集合。
+//
+// 每个邮箱对应一张 vCard（UID/文件名由邮箱哈希确定性生成），重复同步
+// 幂等；自动生成的卡片通过 X-MAILGO-COLLECTED 标记识别，手动修改过的
+// 姓名不会被覆盖。
+func (s *PIMService) SyncCollectedContacts(userID uint) error {
+	coll, err := s.ensureCollectedCollection(userID)
+	if err != nil {
+		return err
+	}
+	afterID, err := s.stores.Dav.GetCollectedSyncState(userID)
+	if err != nil {
+		return err
+	}
+	messages, err := s.stores.Dav.ListCorrespondenceHeaders(userID, afterID)
+	if err != nil {
+		return err
+	}
+	if len(messages) == 0 {
+		return nil
+	}
+
+	selfEmail := ""
+	if user, err := s.stores.Users.GetByID(userID); err == nil && user.Domain.Name != "" {
+		selfEmail = strings.ToLower(user.Username + "@" + user.Domain.Name)
+	}
+
+	type collectedInfo struct {
+		email string
+		name  string
+		last  time.Time
+	}
+	found := make(map[string]*collectedInfo)
+	maxID := afterID
+	for i := range messages {
+		msg := &messages[i]
+		if msg.ID > maxID {
+			maxID = msg.ID
+		}
+		when := msg.Date
+		if when.IsZero() {
+			when = msg.CreatedAt
+		}
+		var headers []string
+		switch {
+		case strings.EqualFold(msg.Folder, "Sent"):
+			headers = []string{msg.ToAddr, msg.CcAddr}
+		case strings.EqualFold(msg.Folder, "INBOX"):
+			headers = []string{msg.FromAddr}
+		default:
+			continue
+		}
+		for _, raw := range headers {
+			for _, addr := range parseCorrespondentAddresses(raw) {
+				email := strings.TrimSpace(addr.Email)
+				key := strings.ToLower(email)
+				if key == "" || key == selfEmail || !isLikelyEmailAddress(email) {
+					continue
+				}
+				item := found[key]
+				if item == nil {
+					item = &collectedInfo{email: email}
+					found[key] = item
+				}
+				if name := strings.TrimSpace(addr.Name); name != "" && (item.name == "" || when.After(item.last)) {
+					item.name = name
+				}
+				if when.After(item.last) {
+					item.last = when
+				}
+			}
+		}
+	}
+
+	if len(found) > 0 {
+		resources, err := s.stores.Dav.ListResources(coll.ID)
+		if err != nil {
+			return err
+		}
+		type existingCollected struct {
+			res   *db.DavResource
+			card  vcard.Card
+			email string
+		}
+		existing := make(map[string]*existingCollected)
+		for i := range resources {
+			res := &resources[i]
+			card, err := decodeVCardResource(res)
+			if err != nil {
+				continue
+			}
+			for _, field := range card[vcard.FieldEmail] {
+				email := strings.TrimSpace(field.Value)
+				key := strings.ToLower(email)
+				if key == "" {
+					continue
+				}
+				if _, ok := existing[key]; ok {
+					continue
+				}
+				existing[key] = &existingCollected{res: res, card: card, email: email}
+			}
+		}
+
+		keys := make([]string, 0, len(found))
+		for key := range found {
+			keys = append(keys, key)
+		}
+		sort.Strings(keys)
+		for _, key := range keys {
+			info := found[key]
+			if ex, ok := existing[key]; ok {
+				if ex.card.Get(collectedContactMarkerField) == nil {
+					// 用户/客户端在集合通讯录中手动维护的联系人，不覆盖
+					continue
+				}
+				if info.name == "" {
+					continue
+				}
+				currentFN := strings.TrimSpace(ex.card.Value(vcard.FieldFormattedName))
+				if currentFN == info.name {
+					continue
+				}
+				// 只替换空姓名或仍为邮箱的自动姓名；保留用户改过的姓名
+				if currentFN != "" && !strings.EqualFold(currentFN, ex.email) && !strings.EqualFold(currentFN, key) {
+					continue
+				}
+				ex.card.SetValue(vcard.FieldFormattedName, info.name)
+				data, err := encodeVCardString(ex.card)
+				if err != nil {
+					return err
+				}
+				if data == ex.res.Data {
+					continue
+				}
+				uid := ex.res.UID
+				if uid == "" {
+					uid = ex.card.Value(vcard.FieldUID)
+				}
+				if uid == "" {
+					uid = collectedContactUID(key)
+				}
+				if _, err := s.stores.Dav.PutResource(store.DavPutInput{
+					UserID:       userID,
+					Kind:         db.DavKindAddressBook,
+					Collection:   coll.Name,
+					ResourceName: ex.res.ResourceName,
+					UID:          uid,
+					ETag:         contentETag([]byte(data)),
+					ContentType:  vcard.MIMEType,
+					Data:         data,
+				}); err != nil {
+					return err
+				}
+				continue
+			}
+
+			uid := collectedContactUID(key)
+			card := make(vcard.Card)
+			card.SetValue(vcard.FieldVersion, "4.0")
+			card.SetValue(vcard.FieldUID, uid)
+			fn := info.name
+			if fn == "" {
+				fn = info.email
+			}
+			card.SetValue(vcard.FieldFormattedName, fn)
+			card.SetValue(collectedContactMarkerField, "1")
+			field := &vcard.Field{Value: info.email, Params: vcard.Params{}}
+			field.Params.Set(vcard.ParamType, "work")
+			card.Add(vcard.FieldEmail, field)
+			data, err := encodeVCardString(card)
+			if err != nil {
+				return err
+			}
+			if int64(len(data)) > maxDavResourceSize {
+				continue
+			}
+			if _, err := s.stores.Dav.PutResource(store.DavPutInput{
+				UserID:       userID,
+				Kind:         db.DavKindAddressBook,
+				Collection:   coll.Name,
+				ResourceName: uid + "." + vcard.Extension,
+				UID:          uid,
+				ETag:         contentETag([]byte(data)),
+				ContentType:  vcard.MIMEType,
+				Data:         data,
+			}); err != nil {
+				return err
+			}
+		}
+	}
+	return s.stores.Dav.SetCollectedSyncState(userID, maxID)
 }
 
 // ============================================================================

@@ -8,6 +8,9 @@ import (
 	"strconv"
 	"strings"
 	"testing"
+	"time"
+
+	"mail_go/internal/db"
 )
 
 func decodeJSONBody[T any](t *testing.T, body io.Reader) T {
@@ -283,6 +286,84 @@ func TestPIMAPIContactsEventsTodos(t *testing.T) {
 	resp.Body.Close()
 	if len(allTodos.Items) != 1 {
 		t.Fatalf("include_completed should include todo: %+v", allTodos.Items)
+	}
+}
+
+func TestPIMCollectedContactsAPI(t *testing.T) {
+	ws, stores := newTestWebServer(t, "0123456789abcdef0123456789abcdef")
+	srv := httptest.NewServer(ws.Handler())
+	defer srv.Close()
+	client := loginClient(t, srv, "alice@example.com", "test-password-123")
+	user, err := stores.Users.GetByEmail("alice@example.com")
+	if err != nil {
+		t.Fatal(err)
+	}
+	if err := stores.Mails.Create(&db.Message{
+		UserID: user.ID, Folder: "Sent", FromAddr: "alice@example.com",
+		ToAddr: "Collected Person <collected@example.net>", Date: time.Now(),
+	}); err != nil {
+		t.Fatal(err)
+	}
+	if err := stores.Mails.Create(&db.Message{
+		UserID: user.ID, Folder: "INBOX", FromAddr: "Sender <sender@example.net>",
+		ToAddr: "alice@example.com", Date: time.Now(),
+	}); err != nil {
+		t.Fatal(err)
+	}
+
+	resp := apiRequest(t, client, http.MethodGet, srv.URL+"/api/contacts?book=collected", nil, "")
+	if resp.StatusCode != http.StatusOK {
+		body, _ := io.ReadAll(resp.Body)
+		t.Fatalf("collected list status=%d body=%s", resp.StatusCode, body)
+	}
+	list := decodeJSONBody[struct {
+		Items []struct {
+			ID     uint   `json:"id"`
+			FN     string `json:"fn"`
+			Emails []struct {
+				Value string `json:"value"`
+			} `json:"emails"`
+		} `json:"items"`
+		Total int `json:"total"`
+	}](t, resp.Body)
+	resp.Body.Close()
+	if list.Total != 2 || len(list.Items) != 2 {
+		t.Fatalf("collected list = %+v, want 2", list)
+	}
+	var collectedID uint
+	foundEmail := false
+	for _, item := range list.Items {
+		if len(item.Emails) == 1 && item.Emails[0].Value == "collected@example.net" {
+			collectedID = item.ID
+			foundEmail = item.FN == "Collected Person"
+		}
+	}
+	if !foundEmail {
+		t.Fatalf("collected contact missing/wrong: %+v", list.Items)
+	}
+
+	// 集合通讯录详情可读
+	resp = apiRequest(t, client, http.MethodGet, srv.URL+"/api/contacts/"+itoa(collectedID)+"?book=collected", nil, "")
+	resp.Body.Close()
+	if resp.StatusCode != http.StatusOK {
+		t.Fatalf("collected detail status=%d", resp.StatusCode)
+	}
+	// 手动写操作被拒绝
+	resp = apiRequest(t, client, http.MethodDelete, srv.URL+"/api/contacts/"+itoa(collectedID)+"?book=collected", nil, "")
+	resp.Body.Close()
+	if resp.StatusCode != http.StatusForbidden {
+		t.Fatalf("collected delete status=%d, want 403", resp.StatusCode)
+	}
+	resp = apiRequest(t, client, http.MethodPost, srv.URL+"/api/contacts?book=collected",
+		strings.NewReader(`{"fn":"Manual"}`), "application/json")
+	resp.Body.Close()
+	if resp.StatusCode != http.StatusForbidden {
+		t.Fatalf("collected create status=%d, want 403", resp.StatusCode)
+	}
+	resp = apiRequest(t, client, http.MethodGet, srv.URL+"/api/contacts?book=invalid", nil, "")
+	resp.Body.Close()
+	if resp.StatusCode != http.StatusBadRequest {
+		t.Fatalf("invalid book status=%d, want 400", resp.StatusCode)
 	}
 }
 

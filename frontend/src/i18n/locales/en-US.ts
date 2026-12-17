@@ -702,6 +702,8 @@ export default {
   contacts: {
     title: 'Contacts',
     subtitle: 'Manage your contacts',
+    books: { default: 'Contacts', collected: 'Collected Addresses' },
+    collectedSubtitle: 'Automatically collected addresses from sent and received mail',
     add: 'New contact',
     newTitle: 'New contact',
     editTitle: 'Edit contact',

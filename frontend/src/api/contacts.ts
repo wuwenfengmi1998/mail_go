@@ -1,14 +1,16 @@
 import { request } from './http'
-import type { Contact, ContactInput, Paginated } from './types'
+import type { Contact, ContactBook, ContactInput, Paginated } from './types'
 
 export function getContacts(
   page = 1,
   pageSize = 20,
   query = '',
+  book: ContactBook = 'default',
 ): Promise<Paginated<Contact>> {
   const params = new URLSearchParams({
     page: String(page),
     page_size: String(pageSize),
+    book,
   })
   const trimmed = query.trim()
   if (trimmed) {
@@ -17,8 +19,9 @@ export function getContacts(
   return request<Paginated<Contact>>(`/contacts?${params.toString()}`)
 }
 
-export function getContact(id: number): Promise<Contact> {
-  return request<Contact>(`/contacts/${id}`)
+export function getContact(id: number, book: ContactBook = 'default'): Promise<Contact> {
+  const params = new URLSearchParams({ book })
+  return request<Contact>(`/contacts/${id}?${params.toString()}`)
 }
 
 export function createContact(payload: ContactInput): Promise<Contact> {

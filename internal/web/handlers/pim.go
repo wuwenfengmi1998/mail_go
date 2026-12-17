@@ -59,10 +59,26 @@ func paginateSlice[T any](items []T, page, size int) []T {
 
 // ---- 通讯录 ----
 
+func parseBookQuery(c *gin.Context) (string, bool) {
+	switch strings.ToLower(strings.TrimSpace(c.Query("book"))) {
+	case "", dav.AddressBookDefault:
+		return dav.AddressBookDefault, true
+	case dav.AddressBookCollected:
+		return dav.AddressBookCollected, true
+	default:
+		failKey(c, http.StatusBadRequest, "invalid_request", "无效的通讯录")
+		return "", false
+	}
+}
+
 func (h *PIMHandler) ListContacts(c *gin.Context) {
 	userID := c.GetUint("userID")
+	book, valid := parseBookQuery(c)
+	if !valid {
+		return
+	}
 	page, size := parsePage(c, 20)
-	items, err := h.svc.ListContacts(userID, c.Query("q"))
+	items, err := h.svc.ListContactsInBook(userID, book, c.Query("q"))
 	if err != nil {
 		h.fail(c, err)
 		return
@@ -73,11 +89,15 @@ func (h *PIMHandler) ListContacts(c *gin.Context) {
 
 func (h *PIMHandler) GetContact(c *gin.Context) {
 	userID := c.GetUint("userID")
+	book, valid := parseBookQuery(c)
+	if !valid {
+		return
+	}
 	id, valid := parseIDParam(c)
 	if !valid {
 		return
 	}
-	item, err := h.svc.GetContact(userID, id)
+	item, err := h.svc.GetContactInBook(userID, id, book)
 	if err != nil {
 		h.fail(c, err)
 		return
@@ -85,7 +105,19 @@ func (h *PIMHandler) GetContact(c *gin.Context) {
 	ok(c, item)
 }
 
+func rejectCollectedWrite(c *gin.Context) bool {
+	book := strings.ToLower(strings.TrimSpace(c.Query("book")))
+	if book == dav.AddressBookCollected {
+		failKey(c, http.StatusForbidden, "collected_readonly", "集合通讯录由系统自动收集，不能手动修改")
+		return true
+	}
+	return false
+}
+
 func (h *PIMHandler) CreateContact(c *gin.Context) {
+	if rejectCollectedWrite(c) {
+		return
+	}
 	userID := c.GetUint("userID")
 	var input dav.ContactInput
 	if err := c.ShouldBindJSON(&input); err != nil {
@@ -101,6 +133,9 @@ func (h *PIMHandler) CreateContact(c *gin.Context) {
 }
 
 func (h *PIMHandler) UpdateContact(c *gin.Context) {
+	if rejectCollectedWrite(c) {
+		return
+	}
 	userID := c.GetUint("userID")
 	id, valid := parseIDParam(c)
 	if !valid {
@@ -120,6 +155,9 @@ func (h *PIMHandler) UpdateContact(c *gin.Context) {
 }
 
 func (h *PIMHandler) DeleteContact(c *gin.Context) {
+	if rejectCollectedWrite(c) {
+		return
+	}
 	userID := c.GetUint("userID")
 	id, valid := parseIDParam(c)
 	if !valid {
@@ -137,6 +175,9 @@ type batchDeleteRequest struct {
 }
 
 func (h *PIMHandler) BatchDeleteContacts(c *gin.Context) {
+	if rejectCollectedWrite(c) {
+		return
+	}
 	userID := c.GetUint("userID")
 	var req batchDeleteRequest
 	if err := c.ShouldBindJSON(&req); err != nil || len(req.IDs) == 0 {

@@ -152,6 +152,8 @@ export interface ReplyChainPage {
   next_offset: number
 }
 
+export type ContactBook = 'default' | 'collected'
+
 export interface ContactField {
   type: string
   value: string
