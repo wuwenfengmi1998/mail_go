@@ -56,6 +56,27 @@ func apiRequest(t *testing.T, client *http.Client, method, url string, body io.R
 	return resp
 }
 
+func TestLoginRequestBodyLimit(t *testing.T) {
+	ws, _ := newTestWebServer(t, "0123456789abcdef0123456789abcdef")
+	for _, path := range []string{"/api/auth/login", "/api/auth/ldap"} {
+		t.Run(path, func(t *testing.T) {
+			for _, knownLength := range []bool{true, false} {
+				body := strings.NewReader(`{"email":"alice@example.com","username":"alice","password":"test-password-123"}` + strings.Repeat(" ", 16*1024))
+				req := httptest.NewRequest(http.MethodPost, path, body)
+				if !knownLength {
+					req.ContentLength = -1
+				}
+				req.Header.Set("Content-Type", "application/json")
+				w := httptest.NewRecorder()
+				ws.Handler().ServeHTTP(w, req)
+				if w.Code != http.StatusRequestEntityTooLarge || !strings.Contains(w.Body.String(), `"code":"request_too_large"`) || w.Header().Get("Set-Cookie") != "" {
+					t.Fatalf("known length %v: status = %d, body = %s", knownLength, w.Code, w.Body.String())
+				}
+			}
+		})
+	}
+}
+
 func TestMustChangePasswordFlow(t *testing.T) {
 	ws, stores := newTestWebServer(t, "0123456789abcdef0123456789abcdef")
 	srv := httptest.NewServer(ws.Handler())

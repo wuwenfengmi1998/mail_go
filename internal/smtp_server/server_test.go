@@ -586,7 +586,7 @@ func TestAuthenticatedSubmissionAddsAuthenticationResults(t *testing.T) {
 	sess.user = user
 	sess.from = "alice@example.com"
 
-	raw := []byte("From: alice@example.com\r\n" +
+	raw := []byte("From: Alice <alice@example.com>\r\n" +
 		"To: alice@example.com\r\n" +
 		"Subject: local auth\r\n" +
 		"Message-ID: <local-auth@example.com>\r\n" +
@@ -603,6 +603,9 @@ func TestAuthenticatedSubmissionAddsAuthenticationResults(t *testing.T) {
 	if msgs[0].AuthDKIM != mailauth.ResultPass {
 		t.Fatalf("AuthDKIM = %q, want pass (detail=%q)", msgs[0].AuthDKIM, msgs[0].AuthDetail)
 	}
+	if msgs[0].FromAddr != `"Alice" <alice@example.com>` {
+		t.Fatalf("FromAddr = %q", msgs[0].FromAddr)
+	}
 	if !bytes.HasPrefix([]byte(msgs[0].RawData), []byte("Authentication-Results: example.com; dkim=pass header.d=example.com ")) {
 		t.Fatalf("stored message missing Authentication-Results:\n%s", msgs[0].RawData)
 	}
@@ -614,6 +617,37 @@ func TestAuthenticatedSubmissionAddsAuthenticationResults(t *testing.T) {
 	}
 	if !bytes.Contains([]byte(sent[0].RawData), []byte("dkim=pass")) {
 		t.Fatalf("sent copy missing Authentication-Results:\n%s", sent[0].RawData)
+	}
+}
+
+func TestAuthenticatedSubmissionRequiresSingleAccountFrom(t *testing.T) {
+	sess, stores, _, user := newQuotaTestSession(t, 1<<20, 0)
+	sess.mode = smtpModeSubmission
+	sess.authenticated = true
+	sess.email = "alice@example.com"
+	sess.userID = user.ID
+	sess.user = user
+
+	for _, headers := range []string{
+		"",
+		"From: bob@example.com\r\n",
+		"From: Alice@example.com\r\n",
+		"From: Alice <alice@example.com>, Bob <bob@example.com>\r\n",
+		"From: alice@example.com\r\nfrom: alice@example.com\r\n",
+	} {
+		if err := sess.Mail(sess.email, nil); err != nil {
+			t.Fatal(err)
+		}
+		if err := sess.Rcpt(sess.email, nil); err != nil {
+			t.Fatal(err)
+		}
+		var smtpErr *smtp.SMTPError
+		if err := sess.Data(bytes.NewBufferString(headers + "Subject: test\r\n\r\nbody\r\n")); !errors.As(err, &smtpErr) || smtpErr.Code != 550 {
+			t.Fatalf("Data for From fields %q = %v, want 550", headers, err)
+		}
+	}
+	if n, err := stores.Mails.CountAll(); err != nil || n != 0 {
+		t.Fatalf("stored messages = %d, err = %v, want zero", n, err)
 	}
 }
 

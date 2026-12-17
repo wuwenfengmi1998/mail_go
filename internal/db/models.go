@@ -77,8 +77,10 @@ type Message struct {
 	AuthDKIM   string `gorm:"size:16" json:"auth_dkim"`
 	AuthDMARC  string `gorm:"size:16" json:"auth_dmarc"`
 	AuthDetail string `gorm:"size:512" json:"auth_detail"`
-	IsRead     bool   `gorm:"default:false" json:"is_read"`
-	IsFlagged  bool   `gorm:"default:false" json:"is_flagged"`
+	// VerifiedFrom is populated at trusted delivery, never from an authentication-results header.
+	VerifiedFrom string `gorm:"size:320" json:"-"`
+	IsRead       bool   `gorm:"default:false" json:"is_read"`
+	IsFlagged    bool   `gorm:"default:false" json:"is_flagged"`
 	// IsAnswered / IsDraft 持久化 IMAP \Answered / \Draft 系统标志。
 	IsAnswered bool `gorm:"default:false" json:"is_answered"`
 	IsDraft    bool `gorm:"default:false" json:"is_draft"`
@@ -94,6 +96,11 @@ type Message struct {
 // TableName specifies the table name for Message.
 func (Message) TableName() string {
 	return "messages"
+}
+
+// MessageContentBytes counts the persisted original message and decoded bodies.
+func MessageContentBytes(raw, text, html string) int64 {
+	return int64(len(raw)) + int64(len(text)) + int64(len(html))
 }
 
 // Outbound message delivery statuses.

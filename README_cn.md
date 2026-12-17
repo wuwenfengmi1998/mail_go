@@ -443,7 +443,7 @@ MAILGO_ADMIN_PASSWORD="$(openssl rand -base64 12)" ./mailgo
 ### 10. CalDAV / CardDAV（Thunderbird 日历、联系人、待办）
 
 CalDAV（RFC 4791）与 CardDAV（RFC 6352）挂载在现有 Web 服务的同一端口上（无需新开端口，也不需要额外配置），
-使用邮箱地址与密码做 HTTP Basic 认证（仅 HTTPS，或本机回环调试时允许 HTTP）。每个用户首次访问时会自动创建：
+使用邮箱地址与密码做 HTTP Basic 认证，要求客户端通过 HTTPS 连接。每个用户首次访问时会自动创建：
 
 - 默认日历 `Calendar`（同时支持事件 `VEVENT` 与待办 `VTODO`）
 - 默认通讯录 `Contacts`
@@ -457,6 +457,7 @@ CalDAV（RFC 4791）与 CardDAV（RFC 6352）挂载在现有 Web 服务的同一
 也可以填写 `https://mail.example.com/.well-known/caldav` / `carddav`，服务会 301 跳转到上述地址。
 Nginx / Caddy 反向代理只需保证 `Authorization` 头与 WebDAV 方法（`PROPFIND`、`REPORT`、`PUT`、`DELETE`、`MKCOL` 等）
 正常透传；建议将 `client_max_body_size` 设置为至少 `4m`（默认单个日历对象/联系人上限 2 MB）。
+由反代终止 TLS 时，请通过本机回环或 Unix socket 连接 MailGo，并用客户端实际使用的协议覆盖 `X-Forwarded-Proto`。Unix socket 权限为 `0660`，需给反代用户授予访问该 socket 和父目录的权限。
 
 **邮箱域名与 Web 域名不同时的自动发现**（例如邮箱 `kevin@lmve.net`，Web 为 `mail.lmve.net`）：
 客户端按邮箱域名 `lmve.net` 发起发现，需要二者之一：

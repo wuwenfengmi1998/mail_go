@@ -19,7 +19,7 @@ import (
 	"golang.org/x/crypto/bcrypt"
 )
 
-func invitationTestICS(method, uid, summary string) string {
+func invitationTestICS(method, uid, summary, organizer string, sequence int) string {
 	status := "CONFIRMED"
 	if method == "CANCEL" {
 		status = "CANCELLED"
@@ -38,14 +38,14 @@ func invitationTestICS(method, uid, summary string) string {
 		"END:STANDARD",
 		"END:VTIMEZONE",
 		"BEGIN:VEVENT",
-		"ORGANIZER;CN=Bob:mailto:bob@example.com",
+		"ORGANIZER:mailto:" + organizer,
 		"ATTENDEE;CN=Alice;PARTSTAT=NEEDS-ACTION;RSVP=TRUE:mailto:alice@example.com",
 		"UID:" + uid,
 		"SUMMARY:" + summary,
 		"DTSTART;TZID=China Standard Time:20261218T053000",
 		"DTEND;TZID=China Standard Time:20261218T073000",
 		"DTSTAMP:20261217T000000Z",
-		"SEQUENCE:1",
+		fmt.Sprintf("SEQUENCE:%d", sequence),
 		"STATUS:" + status,
 		"END:VEVENT",
 		"END:VCALENDAR",
@@ -53,6 +53,11 @@ func invitationTestICS(method, uid, summary string) string {
 }
 
 func invitationRawMail(t *testing.T, method, uid, summary, textBody, htmlBody string) []byte {
+	t.Helper()
+	return invitationRawMailWithOrganizer(t, method, uid, summary, textBody, htmlBody, "bob@example.com", 1)
+}
+
+func invitationRawMailWithOrganizer(t *testing.T, method, uid, summary, textBody, htmlBody, organizer string, sequence int) []byte {
 	t.Helper()
 	var body bytes.Buffer
 	mw := multipart.NewWriter(&body)
@@ -73,7 +78,7 @@ func invitationRawMail(t *testing.T, method, uid, summary, textBody, htmlBody st
 	if htmlBody != "" {
 		writePart("text/html; charset=utf-8", htmlBody)
 	}
-	writePart("text/calendar; charset=utf-8; method="+method, invitationTestICS(method, uid, summary))
+	writePart("text/calendar; charset=utf-8; method="+method, invitationTestICS(method, uid, summary, organizer, sequence))
 	if err := mw.Close(); err != nil {
 		t.Fatal(err)
 	}
@@ -88,19 +93,20 @@ func invitationRawMail(t *testing.T, method, uid, summary, textBody, htmlBody st
 	return out.Bytes()
 }
 
-func createInvitationMessage(t *testing.T, stores *store.Stores, userID uint, raw []byte) *db.Message {
+func createInvitationMessage(t *testing.T, stores *store.Stores, userID uint, raw []byte, verifiedFrom string) *db.Message {
 	t.Helper()
 	message := &db.Message{
-		UserID:    userID,
-		Folder:    "INBOX",
-		FromAddr:  "Bob <bob@example.com>",
-		ToAddr:    "alice@example.com",
-		Subject:   "Meeting",
-		MessageID: "<invite-1@example.com>",
-		TextBody:  "ARC-Seal: leaked raw MIME",
-		HtmlBody:  "stale html",
-		RawData:   string(raw),
-		Date:      time.Now(),
+		UserID:       userID,
+		Folder:       "INBOX",
+		FromAddr:     "Bob <bob@example.com>",
+		VerifiedFrom: verifiedFrom,
+		ToAddr:       "alice@example.com",
+		Subject:      "Meeting",
+		MessageID:    "<invite-1@example.com>",
+		TextBody:     "ARC-Seal: leaked raw MIME",
+		HtmlBody:     "stale html",
+		RawData:      string(raw),
+		Date:         time.Now(),
 	}
 	if err := stores.Mails.Create(message); err != nil {
 		t.Fatal(err)
@@ -115,6 +121,9 @@ type inviteDetailResponse struct {
 		Method     string `json:"method"`
 		Summary    string `json:"summary"`
 		CanRespond bool   `json:"can_respond"`
+		CanRemove  bool   `json:"can_remove"`
+		EventETag  string `json:"event_etag"`
+		EventTitle string `json:"event_title"`
 		Cancelled  bool   `json:"cancelled"`
 		Response   string `json:"response"`
 	} `json:"calendar_invite"`
@@ -154,7 +163,7 @@ func TestCalendarInvitationRespondFlow(t *testing.T) {
 		t.Fatal(err)
 	}
 	raw := invitationRawMail(t, "REQUEST", "web-uid-1", "Meeting", "Teams", "<p>Teams</p>")
-	message := createInvitationMessage(t, stores, alice.ID, raw)
+	message := createInvitationMessage(t, stores, alice.ID, raw, "bob@example.com")
 
 	srv := httptest.NewServer(ws.Handler())
 	defer srv.Close()
@@ -244,23 +253,66 @@ func TestCalendarInvitationRespondFlow(t *testing.T) {
 		t.Fatalf("response after decline: %+v", detail.CalendarInvite)
 	}
 
-	// Re-accept and then send a cancellation. Viewing the cancellation must
-	// clear the calendar event and expose the cancelled card without raw MIME.
+	// Re-accept and then send a cancellation. Only a confirmed POST removes the event.
 	if status := respond("accept"); status != http.StatusOK {
 		t.Fatalf("re-accept status=%d", status)
 	}
-	cancelRaw := invitationRawMail(t, "CANCEL", "web-uid-1", "Meeting", "", "")
-	cancelMessage := createInvitationMessage(t, stores, alice.ID, cancelRaw)
+	cancelRaw := invitationRawMail(t, "CANCEL", "web-uid-1", "Mail subject", "", "")
+	cancelMessage := createInvitationMessage(t, stores, alice.ID, cancelRaw, "bob@example.com")
 	cancelDetail := fetchInviteDetail(t, client, srv.URL, cancelMessage.ID)
 	if cancelDetail.TextBody != "" || cancelDetail.HTMLBody != "" {
 		t.Fatalf("cancellation body leak: text=%q html=%q", cancelDetail.TextBody, cancelDetail.HTMLBody)
 	}
 	if cancelDetail.CalendarInvite == nil || !cancelDetail.CalendarInvite.Cancelled ||
-		cancelDetail.CalendarInvite.Method != "CANCEL" || cancelDetail.CalendarInvite.CanRespond {
+		cancelDetail.CalendarInvite.Method != "CANCEL" || cancelDetail.CalendarInvite.CanRespond ||
+		!cancelDetail.CalendarInvite.CanRemove || cancelDetail.CalendarInvite.EventETag == "" || cancelDetail.CalendarInvite.EventTitle != "Meeting" {
 		t.Fatalf("cancellation invite detail: %+v", cancelDetail.CalendarInvite)
+	}
+	resources, _ = stores.Dav.ListResources(coll.ID)
+	if len(resources) != 1 {
+		t.Fatalf("viewing a cancellation changed the calendar: %d resources", len(resources))
+	}
+
+	remove := func(id uint, etag string) int {
+		t.Helper()
+		resp := apiRequest(t, client, http.MethodPost,
+			fmt.Sprintf("%s/api/messages/%d/calendar-invite/respond", srv.URL, id),
+			strings.NewReader(fmt.Sprintf(`{"action":"remove","event_etag":%q}`, etag)), "application/json")
+		defer resp.Body.Close()
+		return resp.StatusCode
+	}
+	etag := cancelDetail.CalendarInvite.EventETag
+	for _, tc := range []struct {
+		name, organizer, verifiedFrom string
+		sequence, status              int
+	}{
+		{"unverified sender", "bob@example.com", "", 1, http.StatusForbidden},
+		{"different sender", "bob@example.com", "other@example.com", 1, http.StatusForbidden},
+		{"different organizer", "other@example.com", "other@example.com", 1, http.StatusConflict},
+		{"stale sequence", "bob@example.com", "bob@example.com", 0, http.StatusConflict},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			raw := invitationRawMailWithOrganizer(t, "CANCEL", "web-uid-1", "Meeting", "", "", tc.organizer, tc.sequence)
+			msg := createInvitationMessage(t, stores, alice.ID, raw, tc.verifiedFrom)
+			if detail := fetchInviteDetail(t, client, srv.URL, msg.ID); detail.CalendarInvite == nil || detail.CalendarInvite.CanRemove {
+				t.Fatalf("unexpected remove permission: %+v", detail.CalendarInvite)
+			}
+			if status := remove(msg.ID, etag); status != tc.status {
+				t.Fatalf("remove status = %d, want %d", status, tc.status)
+			}
+		})
+	}
+	if status := remove(cancelMessage.ID, "stale-etag"); status != http.StatusConflict {
+		t.Fatalf("stale confirmation status = %d", status)
+	}
+	if status := remove(cancelMessage.ID, etag); status != http.StatusOK {
+		t.Fatalf("confirmed removal status = %d", status)
 	}
 	resources, _ = stores.Dav.ListResources(coll.ID)
 	if len(resources) != 0 {
 		t.Fatalf("cancellation left %d calendar resources", len(resources))
+	}
+	if detail := fetchInviteDetail(t, client, srv.URL, cancelMessage.ID); detail.CalendarInvite == nil || detail.CalendarInvite.CanRemove {
+		t.Fatalf("remove button remained after deletion: %+v", detail.CalendarInvite)
 	}
 }

@@ -3,6 +3,7 @@ import { computed, ref } from 'vue'
 import { useI18n } from 'vue-i18n'
 import { respondCalendarInvite, type CalendarInviteAction } from '@/api/mail'
 import type { CalendarInvite } from '@/api/types'
+import ConfirmDialog from '@/components/common/ConfirmDialog.vue'
 import { useSiteStore } from '@/stores/site'
 import { formatDateTime } from '@/utils/format'
 
@@ -19,6 +20,7 @@ const { t, locale } = useI18n()
 const site = useSiteStore()
 const busy = ref<CalendarInviteAction | null>(null)
 const error = ref('')
+const removeTarget = ref<{ etag: string; title: string } | null>(null)
 
 const timezone = computed(() => site.site.timezone || 'UTC')
 
@@ -98,17 +100,31 @@ const timeRange = computed(() => {
   return end ? `${start} – ${end}` : start
 })
 
-async function respond(action: CalendarInviteAction): Promise<void> {
+async function respond(action: CalendarInviteAction, eventETag?: string): Promise<void> {
   if (busy.value) return
   busy.value = action
   error.value = ''
   try {
-    await respondCalendarInvite(props.messageId, action)
+    await respondCalendarInvite(props.messageId, action, eventETag)
+    removeTarget.value = null
     emit('responded')
   } catch (err) {
     error.value = err instanceof Error ? err.message : t('mail.invite.responseFailed')
   } finally {
     busy.value = null
+  }
+}
+
+function confirmRemoval() {
+  if (removeTarget.value) void respond('remove', removeTarget.value.etag)
+}
+
+function openRemoval() {
+  if (!props.invite.event_etag) return
+  error.value = ''
+  removeTarget.value = {
+    etag: props.invite.event_etag,
+    title: props.invite.event_title || t('mail.invite.noTitle'),
   }
 }
 </script>
@@ -185,6 +201,25 @@ async function respond(action: CalendarInviteAction): Promise<void> {
       </button>
     </div>
 
-    <p v-if="error" class="mt-3 text-xs text-red-600 dark:text-red-400">{{ error }}</p>
+    <button
+      v-if="invite.can_remove"
+      type="button"
+      class="mt-4 rounded-full border border-red-500/40 px-3 py-1.5 text-xs font-medium text-red-600 transition-colors hover:bg-red-500/10 disabled:opacity-60 dark:text-red-400"
+      :disabled="busy !== null"
+      @click="openRemoval"
+    >
+      {{ t('mail.invite.removeEvent') }}
+    </button>
+    <ConfirmDialog
+      :open="removeTarget !== null"
+      :title="t('mail.invite.removeEvent')"
+      :message="t('mail.invite.confirmRemove', { title: removeTarget?.title })"
+      :confirm-label="t('common.delete')"
+      :busy="busy === 'remove'"
+      :error="error"
+      @confirm="confirmRemoval"
+      @cancel="removeTarget = null; error = ''"
+    />
+    <p v-if="error && !removeTarget" class="mt-3 text-xs text-red-600 dark:text-red-400">{{ error }}</p>
   </section>
 </template>

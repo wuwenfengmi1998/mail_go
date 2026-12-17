@@ -45,11 +45,13 @@ type DavStore interface {
 
 	ListResources(collectionID uint) ([]db.DavResource, error)
 	GetResource(collectionID uint, resourceName string) (*db.DavResource, error)
+	GetResourceByUID(collectionID uint, uid string) (*db.DavResource, error)
 	// GetResourceByID 按资源 ID 查询并校验所属集合属于 userID，返回资源与集合。
 	GetResourceByID(userID uint, kind string, id uint) (*db.DavResource, *db.DavCollection, error)
 	// PutResource 在事务内校验条件请求与 UID 唯一性，写入资源并记录变更。
 	PutResource(in DavPutInput) (*db.DavResource, error)
 	DeleteResource(userID uint, kind, collectionName, resourceName string) error
+	DeleteResourceIfUnchanged(userID uint, kind, collectionName string, resource *db.DavResource) error
 	// DeleteResources 在一个事务内批量删除集合内资源并记录变更，返回实际删除数量。
 	DeleteResources(userID uint, kind, collectionName string, resourceNames []string) (int, error)
 	// ListChangesSince 返回集合中 revision 大于 since 的变更，按 revision 升序。
@@ -190,6 +192,17 @@ func (s *davStoreGorm) GetResource(collectionID uint, resourceName string) (*db.
 	return &res, nil
 }
 
+func (s *davStoreGorm) GetResourceByUID(collectionID uint, uid string) (*db.DavResource, error) {
+	var res db.DavResource
+	if err := s.db.Where("collection_id = ? AND uid = ?", collectionID, uid).First(&res).Error; err != nil {
+		if errors.Is(err, gorm.ErrRecordNotFound) {
+			return nil, ErrDavNotFound
+		}
+		return nil, err
+	}
+	return &res, nil
+}
+
 func (s *davStoreGorm) GetResourceByID(userID uint, kind string, id uint) (*db.DavResource, *db.DavCollection, error) {
 	var res db.DavResource
 	if err := s.db.First(&res, id).Error; err != nil {
@@ -235,7 +248,8 @@ func (s *davStoreGorm) PutResource(in DavPutInput) (*db.DavResource, error) {
 		coll   db.DavCollection
 	)
 	err := s.db.Transaction(func(tx *gorm.DB) error {
-		if err := tx.Where("user_id = ? AND kind = ? AND name = ?", in.UserID, in.Kind, in.Collection).First(&coll).Error; err != nil {
+		if err := tx.Clauses(clause.Locking{Strength: "UPDATE"}).
+			Where("user_id = ? AND kind = ? AND name = ?", in.UserID, in.Kind, in.Collection).First(&coll).Error; err != nil {
 			if errors.Is(err, gorm.ErrRecordNotFound) {
 				return ErrDavNotFound
 			}
@@ -243,7 +257,8 @@ func (s *davStoreGorm) PutResource(in DavPutInput) (*db.DavResource, error) {
 		}
 
 		var existing db.DavResource
-		err := tx.Where("collection_id = ? AND resource_name = ?", coll.ID, in.ResourceName).First(&existing).Error
+		err := tx.Clauses(clause.Locking{Strength: "UPDATE"}).
+			Where("collection_id = ? AND resource_name = ?", coll.ID, in.ResourceName).First(&existing).Error
 		exists := err == nil
 		if err != nil && !errors.Is(err, gorm.ErrRecordNotFound) {
 			return err
@@ -324,24 +339,41 @@ func (s *davStoreGorm) PutResource(in DavPutInput) (*db.DavResource, error) {
 }
 
 func (s *davStoreGorm) DeleteResource(userID uint, kind, collectionName, resourceName string) error {
+	return s.deleteResource(userID, kind, collectionName, resourceName, nil)
+}
+
+func (s *davStoreGorm) DeleteResourceIfUnchanged(userID uint, kind, collectionName string, resource *db.DavResource) error {
+	return s.deleteResource(userID, kind, collectionName, resource.ResourceName, resource)
+}
+
+func (s *davStoreGorm) deleteResource(userID uint, kind, collectionName, resourceName string, expected *db.DavResource) error {
 	return s.db.Transaction(func(tx *gorm.DB) error {
 		var coll db.DavCollection
-		if err := tx.Where("user_id = ? AND kind = ? AND name = ?", userID, kind, collectionName).First(&coll).Error; err != nil {
+		if err := tx.Clauses(clause.Locking{Strength: "UPDATE"}).
+			Where("user_id = ? AND kind = ? AND name = ?", userID, kind, collectionName).First(&coll).Error; err != nil {
 			if errors.Is(err, gorm.ErrRecordNotFound) {
 				return ErrDavNotFound
 			}
 			return err
 		}
 		var res db.DavResource
-		if err := tx.Where("collection_id = ? AND resource_name = ?", coll.ID, resourceName).First(&res).Error; err != nil {
+		if err := tx.Clauses(clause.Locking{Strength: "UPDATE"}).
+			Where("collection_id = ? AND resource_name = ?", coll.ID, resourceName).First(&res).Error; err != nil {
 			if errors.Is(err, gorm.ErrRecordNotFound) {
 				return ErrDavNotFound
 			}
 			return err
 		}
 		newRevision := coll.Revision + 1
-		if err := tx.Delete(&db.DavResource{}, res.ID).Error; err != nil {
-			return err
+		if expected != nil && (res.ID != expected.ID || res.ETag != expected.ETag) {
+			return ErrDavPreconditionFailed
+		}
+		result := tx.Delete(&db.DavResource{}, res.ID)
+		if result.Error != nil {
+			return result.Error
+		}
+		if result.RowsAffected == 0 {
+			return ErrDavPreconditionFailed
 		}
 		if err := tx.Model(&db.DavCollection{}).Where("id = ?", coll.ID).
 			Update("revision", newRevision).Error; err != nil {

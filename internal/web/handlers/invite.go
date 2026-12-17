@@ -11,13 +11,17 @@ import (
 	"mail_go/internal/dav"
 	"mail_go/internal/db"
 	"mail_go/internal/imip"
+	"mail_go/internal/mailauth"
+	"mail_go/internal/mailutil"
 	"mail_go/internal/outbound"
+	"mail_go/internal/store"
 
 	"github.com/gin-gonic/gin"
 )
 
 type calendarInviteResponseRequest struct {
-	Action string `json:"action"`
+	Action    string `json:"action"`
+	EventETag string `json:"event_etag"`
 }
 
 // attachCalendarInvite extracts an iMIP invitation from the raw mail, repairs
@@ -50,12 +54,10 @@ func (h *MailHandler) attachCalendarInvite(c *gin.Context, userID uint, message 
 		return
 	}
 	if inv.Method == "CANCEL" {
-		inv.CanRespond = false
-		inv.Response = ""
-		if inv.UID != "" {
+		if verifiedCalendarOrganizer(message, inv) {
 			svc := dav.NewPIMService(h.stores)
-			if err := svc.RemoveCalendarInvitation(userID, inv.UID); err != nil {
-				log.Printf("web: 移除已取消的日历事件失败 user=%d uid=%s: %v", userID, inv.UID, err)
+			if target, title, err := svc.CalendarInvitationTarget(userID, userEmailOf(c), inv); err == nil {
+				inv.CanRemove, inv.EventETag, inv.EventTitle = true, target.ETag, title
 			}
 		}
 	} else if inv.UID != "" {
@@ -69,7 +71,22 @@ func (h *MailHandler) attachCalendarInvite(c *gin.Context, userID uint, message 
 	detail.CalendarInvite = inv
 }
 
-// RespondInvitation handles accept / tentative / decline for a REQUEST email.
+func verifiedCalendarOrganizer(message *db.Message, inv *imip.Invitation) bool {
+	if inv.Organizer == nil {
+		return false
+	}
+	if message.VerifiedFrom != "" {
+		return mailutil.SameMailbox(message.VerifiedFrom, inv.Organizer.Email)
+	}
+	// Older SMTP deliveries may have a stored DMARC result from the verifier.
+	if message.AuthDMARC != mailauth.ResultPass {
+		return false
+	}
+	from, err := mailauth.FromHeaderAddresses([]byte(message.RawData))
+	return err == nil && len(from) == 1 && mailutil.SameMailbox(from[0].Address, inv.Organizer.Email)
+}
+
+// RespondInvitation applies a user-confirmed action to an invitation email.
 func (h *MailHandler) RespondInvitation(c *gin.Context) {
 	userID := c.GetUint("userID")
 	id, valid := parseIDParam(c)
@@ -97,14 +114,16 @@ func (h *MailHandler) RespondInvitation(c *gin.Context) {
 		failKey(c, http.StatusBadRequest, "invalid_request", "请求无效")
 		return
 	}
+	action := strings.ToLower(strings.TrimSpace(req.Action))
 	partStat := ""
-	switch strings.ToLower(strings.TrimSpace(req.Action)) {
+	switch action {
 	case "accept":
 		partStat = "ACCEPTED"
 	case "tentative":
 		partStat = "TENTATIVE"
 	case "decline":
 		partStat = "DECLINED"
+	case "remove":
 	default:
 		failKey(c, http.StatusBadRequest, "invalid_invite_action", "无效的日历邀请回复")
 		return
@@ -128,11 +147,36 @@ func (h *MailHandler) RespondInvitation(c *gin.Context) {
 		failKey(c, http.StatusBadRequest, "invalid_calendar_invite", "无法解析该日历邀请")
 		return
 	}
+	svc := dav.NewPIMService(h.stores)
+	verified := verifiedCalendarOrganizer(message, inv)
+	if action == "remove" {
+		if inv.Method != "CANCEL" || !verified {
+			failKey(c, http.StatusForbidden, "calendar_cancel_forbidden", "无法验证日历取消通知的组织者")
+			return
+		}
+		if strings.TrimSpace(req.EventETag) == "" {
+			failKey(c, http.StatusBadRequest, "invalid_invite_action", "无效的日历邀请回复")
+			return
+		}
+		target, _, err := svc.CalendarInvitationTarget(userID, mailbox, inv)
+		if err == nil && req.EventETag != target.ETag {
+			err = store.ErrDavPreconditionFailed
+		}
+		if err == nil {
+			err = svc.DeleteCalendarInvitation(userID, target)
+		}
+		if err != nil {
+			failCalendarInviteChange(c, err)
+			return
+		}
+		ok(c, gin.H{"response": "REMOVED", "uid": inv.UID})
+		return
+	}
 	if inv.Method != "REQUEST" {
 		failKey(c, http.StatusBadRequest, "not_calendar_invite", "该邮件不是可回复的日历邀请")
 		return
 	}
-	if !inv.CanRespond || inv.Organizer == nil || inv.Attendee == nil || inv.UID == "" {
+	if !inv.CanRespond || inv.Organizer == nil || inv.Attendee == nil || inv.UID == "" || !inv.ValidSequence || inv.SingleOccurrence {
 		failKey(c, http.StatusForbidden, "calendar_invite_forbidden", "当前账号不是该邀请的参会人")
 		return
 	}
@@ -143,7 +187,11 @@ func (h *MailHandler) RespondInvitation(c *gin.Context) {
 		failKey(c, http.StatusInternalServerError, "invitation_response_failed", "读取邀请状态失败，请稍后重试")
 		return
 	}
-	if found && storedPartStat == partStat && storedSequence >= inv.Sequence {
+	if found && storedSequence > inv.Sequence {
+		failCalendarInviteChange(c, store.ErrDavPreconditionFailed)
+		return
+	}
+	if found && storedPartStat == partStat && storedSequence == inv.Sequence {
 		ok(c, gin.H{"response": partStat, "uid": inv.UID})
 		return
 	}
@@ -162,17 +210,22 @@ func (h *MailHandler) RespondInvitation(c *gin.Context) {
 		return
 	}
 
-	svc := dav.NewPIMService(h.stores)
 	if partStat == "DECLINED" {
-		if err := svc.RemoveCalendarInvitation(userID, inv.UID); err != nil {
-			log.Printf("web: 移除拒绝的日历事件失败 user=%d uid=%s: %v", userID, inv.UID, err)
-			failKey(c, http.StatusInternalServerError, "invitation_calendar_failed", "更新日历失败，请稍后重试")
+		target, _, err := svc.CalendarInvitationTarget(userID, mailbox, inv)
+		if err == nil {
+			if !verified {
+				err = dav.ErrCalendarInvitationMismatch
+			} else {
+				err = svc.DeleteCalendarInvitation(userID, target)
+			}
+		}
+		if err != nil && !errors.Is(err, store.ErrDavNotFound) {
+			failCalendarInviteChange(c, err)
 			return
 		}
 	} else {
-		if err := svc.ImportCalendarInvitation(userID, mailbox, partStat, []byte(inv.CalendarText)); err != nil {
-			log.Printf("web: 写入日历邀请失败 user=%d uid=%s: %v", userID, inv.UID, err)
-			failKey(c, http.StatusInternalServerError, "invitation_calendar_failed", "更新日历失败，请稍后重试")
+		if err := svc.ImportCalendarInvitation(userID, mailbox, partStat, inv, verified); err != nil {
+			failCalendarInviteChange(c, err)
 			return
 		}
 	}
@@ -194,6 +247,17 @@ func (h *MailHandler) RespondInvitation(c *gin.Context) {
 	ok(c, gin.H{"response": partStat, "uid": inv.UID})
 }
 
+func failCalendarInviteChange(c *gin.Context, err error) {
+	switch {
+	case errors.Is(err, dav.ErrCalendarInvitationMismatch), errors.Is(err, store.ErrDavPreconditionFailed),
+		errors.Is(err, store.ErrDavNotFound), errors.Is(err, store.ErrDavUIDConflict):
+		failKey(c, http.StatusConflict, "invitation_event_changed", "日历事件与此通知不匹配或已更新，请刷新后重试")
+	default:
+		log.Printf("web: 更新日历邀请失败: %v", err)
+		failKey(c, http.StatusInternalServerError, "invitation_calendar_failed", "更新日历失败，请稍后重试")
+	}
+}
+
 // sendInvitationReply delivers an iMIP reply to a local organizer directly and
 // queues external replies through the outbound manager. It also stores a Sent
 // copy for the responding user.
@@ -212,18 +276,19 @@ func (h *MailHandler) sendInvitationReply(currentUser *db.User, mailbox string, 
 			}
 		}
 		inbox := &db.Message{
-			UserID:    localUser.ID,
-			MessageID: messageID,
-			Folder:    "INBOX",
-			FromAddr:  mailbox,
-			ToAddr:    toAddr,
-			Subject:   subject,
-			TextBody:  text,
-			RawData:   string(rawBytes),
-			Date:      now,
-			IsRead:    false,
+			UserID:       localUser.ID,
+			MessageID:    messageID,
+			Folder:       "INBOX",
+			FromAddr:     mailbox,
+			VerifiedFrom: mailbox,
+			ToAddr:       toAddr,
+			Subject:      subject,
+			TextBody:     text,
+			RawData:      string(rawBytes),
+			Date:         now,
+			IsRead:       false,
 		}
-		if err := h.stores.Mails.Create(inbox); err != nil {
+		if err := h.stores.Mails.CreateWithQuota(inbox); err != nil {
 			return err
 		}
 		if h.pusher != nil {
@@ -251,5 +316,11 @@ func (h *MailHandler) sendInvitationReply(currentUser *db.User, mailbox string, 
 		Date:      now,
 		IsRead:    true,
 	}
-	return h.stores.Mails.Create(sent)
+	if err := h.stores.Mails.CreateWithQuota(sent); err != nil {
+		// Delivery already succeeded. A full Sent folder must not cause a retry.
+		if !errors.Is(err, store.ErrMailOverQuota) {
+			log.Printf("web: 保存日历邀请回复 Sent 副本失败: %v", err)
+		}
+	}
+	return nil
 }

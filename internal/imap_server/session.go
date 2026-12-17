@@ -4,6 +4,7 @@ import (
 	"bufio"
 	"bytes"
 	"crypto/tls"
+	"errors"
 	"fmt"
 	"io"
 	"log"
@@ -742,6 +743,7 @@ func (s *imapSession) Copy(numSet imap.NumSet, dest string) (*imap.CopyData, err
 	}
 
 	var sourceUIDs, destUIDs imap.UIDSet
+	var copies []*db.Message
 	for i := range msgs {
 		dbMsg := &msgs[i]
 		seq := uint32(i + 1)
@@ -750,27 +752,31 @@ func (s *imapSession) Copy(numSet imap.NumSet, dest string) (*imap.CopyData, err
 			continue
 		}
 		copyMsg := &db.Message{
-			UserID:     userID,
-			MessageID:  dbMsg.MessageID,
-			Folder:     destName,
-			FromAddr:   dbMsg.FromAddr,
-			ToAddr:     dbMsg.ToAddr,
-			CcAddr:     dbMsg.CcAddr,
-			Subject:    dbMsg.Subject,
-			TextBody:   dbMsg.TextBody,
-			HtmlBody:   dbMsg.HtmlBody,
-			RawData:    dbMsg.RawData,
-			IsRead:     dbMsg.IsRead,
-			IsFlagged:  dbMsg.IsFlagged,
-			IsAnswered: dbMsg.IsAnswered,
-			IsDraft:    dbMsg.IsDraft,
-			Date:       dbMsg.Date,
+			UserID:       userID,
+			MessageID:    dbMsg.MessageID,
+			Folder:       destName,
+			FromAddr:     dbMsg.FromAddr,
+			ToAddr:       dbMsg.ToAddr,
+			CcAddr:       dbMsg.CcAddr,
+			Subject:      dbMsg.Subject,
+			TextBody:     dbMsg.TextBody,
+			HtmlBody:     dbMsg.HtmlBody,
+			RawData:      dbMsg.RawData,
+			VerifiedFrom: dbMsg.VerifiedFrom,
+			AuthDMARC:    dbMsg.AuthDMARC,
+			IsRead:       dbMsg.IsRead,
+			IsFlagged:    dbMsg.IsFlagged,
+			IsAnswered:   dbMsg.IsAnswered,
+			IsDraft:      dbMsg.IsDraft,
+			Date:         dbMsg.Date,
 		}
-		if err := s.srv.stores.Mails.Create(copyMsg); err != nil {
-			log.Printf("IMAP: failed to copy message %d to %s: %v", dbMsg.ID, destName, err)
-			continue
-		}
+		copies = append(copies, copyMsg)
 		sourceUIDs.AddNum(uid)
+	}
+	if err := s.srv.stores.Mails.CreateWithQuota(copies...); err != nil {
+		return nil, imapMailWriteError(err)
+	}
+	for _, copyMsg := range copies {
 		destUIDs.AddNum(imap.UID(copyMsg.ID))
 	}
 
@@ -1018,8 +1024,8 @@ func (s *imapSession) Append(mailbox string, r imap.LiteralReader, options *imap
 		IsDraft:    isDraft,
 		Date:       msgDate,
 	}
-	if err := s.srv.stores.Mails.Create(msg); err != nil {
-		return nil, fmt.Errorf("failed to create message: %w", err)
+	if err := s.srv.stores.Mails.CreateWithQuota(msg); err != nil {
+		return nil, imapMailWriteError(err)
 	}
 
 	// 该文件夹其余会话收到 EXISTS 通知
@@ -1034,6 +1040,13 @@ func (s *imapSession) Append(mailbox string, r imap.LiteralReader, options *imap
 		uidValidity = 0
 	}
 	return &imap.AppendData{UID: imap.UID(msg.ID), UIDValidity: uidValidity}, nil
+}
+
+func imapMailWriteError(err error) error {
+	if errors.Is(err, store.ErrMailOverQuota) {
+		return &imap.Error{Type: imap.StatusResponseTypeNo, Code: imap.ResponseCodeOverQuota, Text: "Mailbox storage quota exceeded"}
+	}
+	return err
 }
 
 // Poll 下发积压的推送更新（NOOP/COPY/APPEND 等命令后由库调用）。

@@ -5,6 +5,7 @@ import (
 	"encoding/xml"
 	"io"
 	"mime"
+	"net"
 	"net/http"
 	"net/http/httptest"
 	"path/filepath"
@@ -64,7 +65,11 @@ func newDAVTestServer(t *testing.T) (*httptest.Server, *store.Stores, *db.User) 
 	mux.Handle("/dav/cal/", calHandler)
 	mux.Handle("/dav/card", cardHandler)
 	mux.Handle("/dav/card/", cardHandler)
-	srv := httptest.NewServer(mux)
+	srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		// The fixture simulates a loopback proxy terminating HTTPS.
+		r.Header.Set("X-Forwarded-Proto", "https")
+		mux.ServeHTTP(w, r)
+	}))
 	t.Cleanup(srv.Close)
 	return srv, stores, user
 }
@@ -232,24 +237,44 @@ func TestDAVAuthAndHTTPSEnforcement(t *testing.T) {
 		t.Fatalf("wrong password status = %d, want 401", status)
 	}
 
-	// 非回环来源且无 X-Forwarded-Proto 的明文请求应被拒绝
 	davSrv := NewServer(stores, config.BanConfig{MaxFailAttempts: 20, BanDurationMin: 30})
-	req := httptest.NewRequest("PROPFIND", "http://mail.lmve.net/dav/cal/", nil)
-	req.RemoteAddr = "203.0.113.10:4567"
-	req.SetBasicAuth(testEmail, testPassword)
-	rr := httptest.NewRecorder()
-	davSrv.CalDAVHandler().ServeHTTP(rr, req)
-	if rr.Code != http.StatusForbidden {
-		t.Fatalf("plaintext non-loopback status = %d, want 403", rr.Code)
-	}
-	req = httptest.NewRequest("PROPFIND", "http://mail.lmve.net/dav/cal/", nil)
-	req.RemoteAddr = "203.0.113.10:4567"
-	req.Header.Set("X-Forwarded-Proto", "https")
-	req.SetBasicAuth(testEmail, testPassword)
-	rr = httptest.NewRecorder()
-	davSrv.CalDAVHandler().ServeHTTP(rr, req)
-	if rr.Code != http.StatusMultiStatus {
-		t.Fatalf("X-Forwarded-Proto https status = %d, want 207: %s", rr.Code, rr.Body.String())
+	for _, tc := range []struct {
+		name, remote, scheme string
+		proto                []string
+		unix                 bool
+		status               int
+	}{
+		{"public HTTP", "203.0.113.10:4567", "http", nil, false, 403},
+		{"public with forged scheme", "203.0.113.10:4567", "http", []string{"https"}, false, 403},
+		{"loopback HTTP", "127.0.0.1:4567", "http", nil, false, 403},
+		{"loopback proxy", "[::1]:4567", "http", []string{"https"}, false, 207},
+		{"proxy HTTP", "127.0.0.1:4567", "http", []string{"http"}, false, 403},
+		{"ambiguous schemes", "127.0.0.1:4567", "http", []string{"https, http"}, false, 403},
+		{"duplicate scheme headers", "127.0.0.1:4567", "http", []string{"https", "http"}, false, 403},
+		{"unix proxy", "@", "http", []string{"https"}, true, 207},
+		{"direct TLS", "203.0.113.10:4567", "https", nil, false, 207},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			req := httptest.NewRequest("PROPFIND", tc.scheme+"://mail.lmve.net/dav/cal/", nil)
+			req.RemoteAddr = tc.remote
+			if tc.unix {
+				req = req.WithContext(context.WithValue(req.Context(), http.LocalAddrContextKey, &net.UnixAddr{Net: "unix"}))
+			}
+			for _, value := range tc.proto {
+				req.Header.Add("X-Forwarded-Proto", value)
+			}
+			if tc.status == http.StatusMultiStatus {
+				req.SetBasicAuth(testEmail, testPassword)
+			}
+			rr := httptest.NewRecorder()
+			davSrv.CalDAVHandler().ServeHTTP(rr, req)
+			if rr.Code != tc.status {
+				t.Fatalf("got %d, want %d: %s", rr.Code, tc.status, rr.Body.String())
+			}
+			if tc.status == http.StatusForbidden && rr.Header().Get("WWW-Authenticate") != "" {
+				t.Fatal("plaintext DAV request received a Basic challenge")
+			}
+		})
 	}
 }
 

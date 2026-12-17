@@ -18,6 +18,13 @@ import (
 	"golang.org/x/text/encoding/htmlindex"
 )
 
+// SameMailbox compares local parts exactly and domains case-insensitively.
+func SameMailbox(address, mailbox string) bool {
+	addressAt, mailboxAt := strings.LastIndexByte(address, '@'), strings.LastIndexByte(mailbox, '@')
+	return addressAt > 0 && mailboxAt > 0 && address[:addressAt] == mailbox[:mailboxAt] &&
+		strings.EqualFold(address[addressAt+1:], mailbox[mailboxAt+1:])
+}
+
 // DecodeCharset converts bytes from the given charset to a UTF-8 string.
 // If charset is empty, "utf-8", or "us-ascii", it returns string(buf) directly.
 // If the bytes are already valid UTF-8, no conversion is attempted.

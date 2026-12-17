@@ -11,6 +11,7 @@ import (
 	"log"
 	"math"
 	"net"
+	netmail "net/mail"
 	"strconv"
 	"strings"
 	"time"
@@ -324,7 +325,7 @@ func (s *smtpSession) Mail(from string, opts *smtp.MailOptions) error {
 		return smtp.ErrAuthRequired
 	}
 	// Authenticated users may only send as themselves, preventing spoofing.
-	if s.authenticated && !strings.EqualFold(strings.TrimSpace(from), s.email) {
+	if s.authenticated && !mailutil.SameMailbox(strings.TrimSpace(from), s.email) {
 		s.recordFail("发件人地址与登录用户不一致")
 		return fmt.Errorf("sender address must match authenticated user")
 	}
@@ -442,9 +443,13 @@ func (s *smtpSession) Data(r io.Reader) error {
 	// 去重指纹基于入站原始数据计算（认证结果头写入前后保持一致）。
 	contentHash := sha256.Sum256(data)
 
-	parsed, err := parseSMTPMessage(data)
+	var submitter string
+	if s.authenticated && s.mode != smtpModeInbound {
+		submitter = s.email
+	}
+	parsed, err := parseSubmittedMessage(data, submitter)
 	if err != nil {
-		s.recordFail("邮件格式解析失败")
+		s.recordFail("邮件格式或发件人无效")
 		return err
 	}
 
@@ -462,6 +467,11 @@ func (s *smtpSession) Data(r io.Reader) error {
 		parsed.authDKIM = authRes.DKIM
 		parsed.authDMARC = authRes.DMARC
 		parsed.authDetail = authRes.Detail
+		if authRes.AlignedPass {
+			if from, err := mailauth.FromHeaderAddresses(data); err == nil && len(from) == 1 {
+				parsed.verifiedFrom = from[0].Address
+			}
+		}
 		data = mailauth.PrependAuthenticationResults(data, authRes.Header)
 		s.recordDetail(fmt.Sprintf("认证 SPF=%s DKIM=%s DMARC=%s", authRes.SPF, authRes.DKIM, authRes.DMARC))
 		inboundAuth = &authRes
@@ -647,10 +657,11 @@ type parsedSMTPMessage struct {
 	date        time.Time
 	attachments []*parsedAttachment
 	// 入站认证结果（仅匿名入站本地投递填充）。
-	authSPF    string
-	authDKIM   string
-	authDMARC  string
-	authDetail string
+	authSPF      string
+	authDKIM     string
+	authDMARC    string
+	authDetail   string
+	verifiedFrom string
 }
 
 // parsedAttachment holds an extracted MIME attachment part.
@@ -661,6 +672,10 @@ type parsedAttachment struct {
 }
 
 func parseSMTPMessage(data []byte) (*parsedSMTPMessage, error) {
+	return parseSubmittedMessage(data, "")
+}
+
+func parseSubmittedMessage(data []byte, submitter string) (*parsedSMTPMessage, error) {
 	mr, err := mail.CreateReader(bytes.NewReader(data))
 	if err != nil {
 		return nil, fmt.Errorf("failed to parse MIME message: %w", err)
@@ -668,7 +683,23 @@ func parseSMTPMessage(data []byte) (*parsedSMTPMessage, error) {
 
 	header := mr.Header
 	msg := &parsedSMTPMessage{}
-	msg.fromAddr = mailutil.FormatAddressList(&header, "From")
+	if submitter != "" {
+		parser := netmail.AddressParser{WordDecoder: mailutil.NewWordDecoder()}
+		from, err := parser.Parse(header.Get("From"))
+		if header.FieldsByKey("From").Len() != 1 || err != nil || !mailutil.SameMailbox(from.Address, submitter) {
+			return nil, &smtp.SMTPError{
+				Code: 550, EnhancedCode: smtp.EnhancedCode{5, 7, 1},
+				Message: "From header must contain only the authenticated mailbox",
+			}
+		}
+		msg.fromAddr = from.Address
+		msg.verifiedFrom = from.Address
+		if from.Name != "" {
+			msg.fromAddr = from.String()
+		}
+	} else {
+		msg.fromAddr = mailutil.FormatAddressList(&header, "From")
+	}
 	msg.toAddr = mailutil.FormatAddressList(&header, "To")
 	msg.ccAddr = mailutil.FormatAddressList(&header, "Cc")
 	msg.subject, _ = header.Subject()
@@ -750,7 +781,7 @@ func attachmentSize(parsed *parsedSMTPMessage) int64 {
 // RawData + TextBody + HtmlBody。三列都会实际持久化，必须计入配额，
 // 否则无附件邮件可以绕过配额耗尽共享磁盘。
 func messageStorageSize(parsed *parsedSMTPMessage, raw []byte) int64 {
-	return int64(len(raw)) + int64(len(parsed.textBody)) + int64(len(parsed.htmlBody))
+	return db.MessageContentBytes(string(raw), parsed.textBody, parsed.htmlBody)
 }
 
 // forwardingMessage 把 SMTP 解析结果转换为转发模块使用的消息结构。
@@ -764,20 +795,21 @@ func forwardingMessage(parsed *parsedSMTPMessage, data []byte) forwarding.Messag
 		})
 	}
 	return forwarding.Message{
-		MessageID:   parsed.messageID,
-		FromAddr:    parsed.fromAddr,
-		ToAddr:      parsed.toAddr,
-		CcAddr:      parsed.ccAddr,
-		Subject:     parsed.subject,
-		TextBody:    parsed.textBody,
-		HtmlBody:    parsed.htmlBody,
-		Date:        parsed.date,
-		RawData:     data,
-		AuthSPF:     parsed.authSPF,
-		AuthDKIM:    parsed.authDKIM,
-		AuthDMARC:   parsed.authDMARC,
-		AuthDetail:  parsed.authDetail,
-		Attachments: attachments,
+		MessageID:    parsed.messageID,
+		FromAddr:     parsed.fromAddr,
+		ToAddr:       parsed.toAddr,
+		CcAddr:       parsed.ccAddr,
+		Subject:      parsed.subject,
+		TextBody:     parsed.textBody,
+		HtmlBody:     parsed.htmlBody,
+		Date:         parsed.date,
+		RawData:      data,
+		AuthSPF:      parsed.authSPF,
+		AuthDKIM:     parsed.authDKIM,
+		AuthDMARC:    parsed.authDMARC,
+		AuthDetail:   parsed.authDetail,
+		VerifiedFrom: parsed.verifiedFrom,
+		Attachments:  attachments,
 	}
 }
 
@@ -1029,24 +1061,25 @@ func (s *smtpSession) saveUnmatchedMessage(rcpt debugRecipient, parsed *parsedSM
 // 的预扣量；Mails.Create 失败时附件尚未处理，调用方应退还全部预扣量。
 func (s *smtpSession) saveMessage(userID uint, folder string, parsed *parsedSMTPMessage, data []byte, read bool) (*db.Message, int64, error) {
 	msg := &db.Message{
-		UserID:     userID,
-		MessageID:  parsed.messageID,
-		Folder:     folder,
-		FromAddr:   parsed.fromAddr,
-		ToAddr:     parsed.toAddr,
-		CcAddr:     parsed.ccAddr,
-		Subject:    parsed.subject,
-		TextBody:   parsed.textBody,
-		HtmlBody:   parsed.htmlBody,
-		RawData:    string(data),
-		SizeBytes:  messageStorageSize(parsed, data),
-		AuthSPF:    parsed.authSPF,
-		AuthDKIM:   parsed.authDKIM,
-		AuthDMARC:  parsed.authDMARC,
-		AuthDetail: parsed.authDetail,
-		IsRead:     read,
-		IsFlagged:  false,
-		Date:       parsed.date,
+		UserID:       userID,
+		MessageID:    parsed.messageID,
+		Folder:       folder,
+		FromAddr:     parsed.fromAddr,
+		ToAddr:       parsed.toAddr,
+		CcAddr:       parsed.ccAddr,
+		Subject:      parsed.subject,
+		TextBody:     parsed.textBody,
+		HtmlBody:     parsed.htmlBody,
+		RawData:      string(data),
+		SizeBytes:    messageStorageSize(parsed, data),
+		AuthSPF:      parsed.authSPF,
+		AuthDKIM:     parsed.authDKIM,
+		AuthDMARC:    parsed.authDMARC,
+		AuthDetail:   parsed.authDetail,
+		VerifiedFrom: parsed.verifiedFrom,
+		IsRead:       read,
+		IsFlagged:    false,
+		Date:         parsed.date,
 	}
 	if err := s.backend.server.stores.Mails.Create(msg); err != nil {
 		return nil, 0, err

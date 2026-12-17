@@ -136,18 +136,19 @@ func (h *PIMHandler) deliverCalendarMails(currentUser *db.User, mailbox string, 
 			}
 			raw = string(rawBytes)
 			inbox := &db.Message{
-				UserID:    localUser.ID,
-				MessageID: mail.messageID,
-				Folder:    "INBOX",
-				FromAddr:  mailbox,
-				ToAddr:    mail.recipient,
-				Subject:   mail.subject,
-				TextBody:  mail.text,
-				RawData:   raw,
-				Date:      now,
-				IsRead:    false,
+				UserID:       localUser.ID,
+				MessageID:    mail.messageID,
+				Folder:       "INBOX",
+				FromAddr:     mailbox,
+				VerifiedFrom: mailbox,
+				ToAddr:       mail.recipient,
+				Subject:      mail.subject,
+				TextBody:     mail.text,
+				RawData:      raw,
+				Date:         now,
+				IsRead:       false,
 			}
-			if err := h.stores.Mails.Create(inbox); err != nil {
+			if err := h.stores.Mails.CreateWithQuota(inbox); err != nil {
 				log.Printf("web: 写入日历邀请收件箱失败 to=%s: %v", mail.recipient, err)
 				failed = append(failed, mail.recipient)
 				continue
@@ -179,7 +180,7 @@ func (h *PIMHandler) deliverCalendarMails(currentUser *db.User, mailbox string, 
 			Date:      now,
 			IsRead:    true,
 		}
-		if err := h.stores.Mails.Create(sent); err != nil {
+		if err := h.stores.Mails.CreateWithQuota(sent); err != nil {
 			log.Printf("web: 保存日历通知 Sent 副本失败 to=%s: %v", mail.recipient, err)
 		}
 	}

@@ -82,6 +82,17 @@ func TestCalendarEventInviteLifecycle(t *testing.T) {
 	}
 
 	inbox := latestMail(t, ws, bob.ID, "INBOX")
+	if inbox.VerifiedFrom != "alice@example.com" {
+		t.Fatalf("invitation verified sender = %q", inbox.VerifiedFrom)
+	}
+	storedBob, err := stores.Users.GetByID(bob.ID)
+	if err != nil {
+		t.Fatal(err)
+	}
+	wantBytes := int64(len(inbox.RawData) + len(inbox.TextBody) + len(inbox.HtmlBody))
+	if inbox.SizeBytes != wantBytes || storedBob.UsedBytes != wantBytes {
+		t.Fatalf("invitation size_bytes = %d, used_bytes = %d, want both %d", inbox.SizeBytes, storedBob.UsedBytes, wantBytes)
+	}
 	parts, err := imip.ExtractParts([]byte(inbox.RawData))
 	if err != nil || !parts.HasCalendar || parts.CalendarMethod != "REQUEST" {
 		t.Fatalf("bob invitation mail: parts=%+v err=%v", parts, err)

@@ -272,7 +272,7 @@ func (d *Dispatcher) deliverLocal(recipient *db.User, from, to string, reply bui
 		Date:      now,
 		IsRead:    false,
 	}
-	if err := d.stores.Mails.Create(stored); err != nil {
+	if err := d.stores.Mails.CreateWithQuota(stored); err != nil {
 		log.Printf("autoreply: 写入用户 %d 收件箱失败: %v", recipient.ID, err)
 		return false
 	}

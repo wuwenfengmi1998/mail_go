@@ -43,20 +43,21 @@ type Attachment struct {
 
 // Message 是一封待转发邮件的完整内容（由 SMTP/Web 投递路径提供）。
 type Message struct {
-	MessageID   string
-	FromAddr    string
-	ToAddr      string
-	CcAddr      string
-	Subject     string
-	TextBody    string
-	HtmlBody    string
-	Date        time.Time
-	RawData     []byte
-	AuthSPF     string
-	AuthDKIM    string
-	AuthDMARC   string
-	AuthDetail  string
-	Attachments []Attachment
+	MessageID    string
+	FromAddr     string
+	ToAddr       string
+	CcAddr       string
+	Subject      string
+	TextBody     string
+	HtmlBody     string
+	Date         time.Time
+	RawData      []byte
+	AuthSPF      string
+	AuthDKIM     string
+	AuthDMARC    string
+	AuthDetail   string
+	VerifiedFrom string
+	Attachments  []Attachment
 }
 
 // Enqueuer 是外发队列的最小接口，*outbound.Manager 满足该接口。
@@ -207,7 +208,7 @@ func (f *Forwarder) emailOf(user *db.User) string {
 	return user.Username + "@" + domain
 }
 
-// deliverLocal 把转发副本直接写入本站用户的收件箱，按附件预扣并核对配额。
+// deliverLocal 把转发副本直接写入本站用户的收件箱，并分别计费邮件和附件。
 func (f *Forwarder) deliverLocal(user *db.User, msg Message, raw []byte) bool {
 	var attTotal int64
 	for _, att := range msg.Attachments {
@@ -235,24 +236,25 @@ func (f *Forwarder) deliverLocal(user *db.User, msg Message, raw []byte) bool {
 		date = time.Now()
 	}
 	stored := &db.Message{
-		UserID:     user.ID,
-		MessageID:  msg.MessageID,
-		Folder:     "INBOX",
-		FromAddr:   msg.FromAddr,
-		ToAddr:     msg.ToAddr,
-		CcAddr:     msg.CcAddr,
-		Subject:    msg.Subject,
-		TextBody:   msg.TextBody,
-		HtmlBody:   msg.HtmlBody,
-		RawData:    string(raw),
-		AuthSPF:    msg.AuthSPF,
-		AuthDKIM:   msg.AuthDKIM,
-		AuthDMARC:  msg.AuthDMARC,
-		AuthDetail: msg.AuthDetail,
-		Date:       date,
-		IsRead:     false,
+		UserID:       user.ID,
+		MessageID:    msg.MessageID,
+		Folder:       "INBOX",
+		FromAddr:     msg.FromAddr,
+		ToAddr:       msg.ToAddr,
+		CcAddr:       msg.CcAddr,
+		Subject:      msg.Subject,
+		TextBody:     msg.TextBody,
+		HtmlBody:     msg.HtmlBody,
+		RawData:      string(raw),
+		AuthSPF:      msg.AuthSPF,
+		AuthDKIM:     msg.AuthDKIM,
+		AuthDMARC:    msg.AuthDMARC,
+		AuthDetail:   msg.AuthDetail,
+		VerifiedFrom: msg.VerifiedFrom,
+		Date:         date,
+		IsRead:       false,
 	}
-	if err := f.stores.Mails.Create(stored); err != nil {
+	if err := f.stores.Mails.CreateWithQuota(stored); err != nil {
 		if attTotal > 0 {
 			_ = f.stores.Users.UpdateUsedBytes(user.ID, -attTotal)
 		}

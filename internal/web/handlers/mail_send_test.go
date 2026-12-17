@@ -147,13 +147,13 @@ func TestDoSendKeepsQuotaOnSuccess(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	if u.UsedBytes != 11 {
-		t.Fatalf("sender used_bytes = %d, want 11", u.UsedBytes)
-	}
-
 	sent, total, err := stores.Mails.ListByUserAndFolder(1, "Sent", 1, 50)
 	if err != nil || total != 1 || len(sent) != 1 {
 		t.Fatalf("sent copies = %d (err=%v), want 1", len(sent), err)
+	}
+	wantSentBytes := int64(len(sent[0].RawData) + len(sent[0].TextBody) + len(sent[0].HtmlBody))
+	if sent[0].SizeBytes != wantSentBytes || u.UsedBytes != wantSentBytes+11 {
+		t.Fatalf("sent size_bytes = %d, used_bytes = %d, want %d and %d", sent[0].SizeBytes, u.UsedBytes, wantSentBytes, wantSentBytes+11)
 	}
 	sentAtts, err := stores.Attachments.ListByMessage(sent[0].ID)
 	if err != nil || len(sentAtts) != 1 {
@@ -169,12 +169,13 @@ func TestDoSendKeepsQuotaOnSuccess(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	if bob.UsedBytes != 11 {
-		t.Fatalf("recipient used_bytes = %d, want 11", bob.UsedBytes)
-	}
 	inbox, inboxTotal, err := stores.Mails.ListByUserAndFolder(2, "INBOX", 1, 50)
 	if err != nil || inboxTotal != 1 || len(inbox) != 1 {
 		t.Fatalf("inbox copies = %d (err=%v), want 1", len(inbox), err)
+	}
+	wantInboxBytes := int64(len(inbox[0].RawData) + len(inbox[0].TextBody) + len(inbox[0].HtmlBody))
+	if inbox[0].SizeBytes != wantInboxBytes || bob.UsedBytes != wantInboxBytes+11 {
+		t.Fatalf("inbox size_bytes = %d, used_bytes = %d, want %d and %d", inbox[0].SizeBytes, bob.UsedBytes, wantInboxBytes, wantInboxBytes+11)
 	}
 	inboxAtts, err := stores.Attachments.ListByMessage(inbox[0].ID)
 	if err != nil || len(inboxAtts) != 1 {
@@ -196,6 +197,17 @@ func TestDoSendKeepsQuotaOnSuccess(t *testing.T) {
 	if bob.UsedBytes != 0 {
 		t.Fatalf("recipient used_bytes after purge = %d, want 0", bob.UsedBytes)
 	}
+	// A stale retry must not refund a newly stored message's quota.
+	newMessage := &db.Message{UserID: bob.ID, Folder: "INBOX", TextBody: "new delivery"}
+	if err := stores.Mails.CreateWithQuota(newMessage); err != nil {
+		t.Fatal(err)
+	}
+	if err := stores.PurgeMessages(h.storage, bob.ID, inbox); err != nil {
+		t.Fatal(err)
+	}
+	if updated, err := stores.Users.GetByID(bob.ID); err != nil || updated.UsedBytes != int64(len(newMessage.TextBody)) {
+		t.Fatalf("user after stale purge = %+v, err = %v", updated, err)
+	}
 	if _, err := os.ReadFile(filepath.Join(attDir, sentAtts[0].FilePath)); err != nil {
 		t.Fatalf("sent attachment should survive inbox purge: %v", err)
 	}
@@ -209,13 +221,13 @@ func TestDoSendRejectsWhenRecipientQuotaInsufficient(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	bob.QuotaBytes = 5 // 附件 11 字节，超过收件人配额
+	bob.QuotaBytes = 5 // 即使没有附件，邮件原文也超过配额。
 	if err := stores.Users.Update(bob); err != nil {
 		t.Fatal(err)
 	}
 
 	w := httptest.NewRecorder()
-	r.ServeHTTP(w, newComposeRequest(t, "bob@example.com", map[string]string{"a.txt": "hello world"}))
+	r.ServeHTTP(w, newComposeRequest(t, "bob@example.com", nil))
 
 	if w.Code != http.StatusBadRequest {
 		t.Fatalf("status = %d, want 400", w.Code)

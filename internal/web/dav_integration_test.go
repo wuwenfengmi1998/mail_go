@@ -10,10 +10,11 @@ import (
 
 func TestDAVWellKnownAndWebRoutes(t *testing.T) {
 	ws, _ := newTestWebServer(t, "0123456789abcdef0123456789abcdef")
-	srv := httptest.NewServer(ws.Handler())
+	srv := httptest.NewTLSServer(ws.Handler())
 	defer srv.Close()
 
-	noRedirect := &http.Client{CheckRedirect: func(req *http.Request, via []*http.Request) error {
+	client := srv.Client()
+	noRedirect := &http.Client{Transport: client.Transport, CheckRedirect: func(req *http.Request, via []*http.Request) error {
 		return http.ErrUseLastResponse
 	}}
 	for _, tc := range []struct {
@@ -35,7 +36,7 @@ func TestDAVWellKnownAndWebRoutes(t *testing.T) {
 	// 无凭证访问 DAV 路由返回 401（不会被 SPA 回退吞掉）
 	req, _ := http.NewRequest("PROPFIND", srv.URL+"/dav/cal/", nil)
 	req.Header.Set("Depth", "0")
-	resp, err := http.DefaultClient.Do(req)
+	resp, err := client.Do(req)
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -50,7 +51,7 @@ func TestDAVWellKnownAndWebRoutes(t *testing.T) {
 	req.Header.Set("Content-Type", "application/xml")
 	req.Header.Set("Depth", "0")
 	req.SetBasicAuth("alice@example.com", "test-password-123")
-	resp, err = http.DefaultClient.Do(req)
+	resp, err = client.Do(req)
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -65,7 +66,7 @@ func TestDAVWellKnownAndWebRoutes(t *testing.T) {
 	req, _ = http.NewRequest(http.MethodPut, srv.URL+"/dav/cal/alice@example.com/calendars/default/web.ics", strings.NewReader(event))
 	req.Header.Set("Content-Type", "text/calendar; charset=utf-8")
 	req.SetBasicAuth("alice@example.com", "test-password-123")
-	resp, err = http.DefaultClient.Do(req)
+	resp, err = client.Do(req)
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -78,7 +79,7 @@ func TestDAVWellKnownAndWebRoutes(t *testing.T) {
 	// GET 读回
 	req, _ = http.NewRequest(http.MethodGet, srv.URL+"/dav/cal/alice@example.com/calendars/default/web.ics", nil)
 	req.SetBasicAuth("alice@example.com", "test-password-123")
-	resp, err = http.DefaultClient.Do(req)
+	resp, err = client.Do(req)
 	if err != nil {
 		t.Fatal(err)
 	}

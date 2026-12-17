@@ -426,11 +426,9 @@ func organizationalDomain(domain string) string {
 	return org
 }
 
-// fromHeaderDomains 返回 From 头中全部邮箱地址的规范化域名。任何部分无法
-// 解析都整体返回错误，避免策略判断与邮件展示使用不同的宽松解析结果。
-// 地址解析器注入支持常见字符集的 RFC 2047 解码器，避免 GB2312 等编码的
-// 显示名被误判为畸形 From 头；结构校验（多地址、重复头、无效域名）保持严格。
-func fromHeaderDomains(raw []byte) ([]string, error) {
+// FromHeaderAddresses parses the single From field using the same RFC 2047
+// decoder as inbound sender authentication.
+func FromHeaderAddresses(raw []byte) ([]*netmail.Address, error) {
 	msg, err := netmail.ReadMessage(bytes.NewReader(raw))
 	if err != nil {
 		return nil, fmt.Errorf("parse message header: %w", err)
@@ -450,6 +448,14 @@ func fromHeaderDomains(raw []byte) ([]string, error) {
 	addrs, err := parser.ParseList(value)
 	if err != nil || len(addrs) == 0 {
 		return nil, errors.New("invalid From header")
+	}
+	return addrs, nil
+}
+
+func fromHeaderDomains(raw []byte) ([]string, error) {
+	addrs, err := FromHeaderAddresses(raw)
+	if err != nil {
+		return nil, err
 	}
 	domains := make([]string, 0, len(addrs))
 	for _, addr := range addrs {

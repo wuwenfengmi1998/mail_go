@@ -4,7 +4,10 @@ import (
 	"crypto/rand"
 	"crypto/subtle"
 	"encoding/hex"
+	"encoding/json"
+	"errors"
 	"fmt"
+	"io"
 	"log"
 	"net/http"
 	"strings"
@@ -44,6 +47,31 @@ type loginRequest struct {
 type ldapLoginRequest struct {
 	Username string `json:"username"`
 	Password string `json:"password"`
+}
+
+const maxLoginBodyBytes = 16 * 1024
+
+// Read the complete bounded request before decoding or checking credentials.
+// This also enforces the limit for chunked requests and trailing whitespace.
+func readLoginJSON(c *gin.Context, dst any) error {
+	if c.Request.ContentLength > maxLoginBodyBytes {
+		return &http.MaxBytesError{Limit: maxLoginBodyBytes}
+	}
+	c.Request.Body = http.MaxBytesReader(c.Writer, c.Request.Body, maxLoginBodyBytes)
+	data, err := io.ReadAll(c.Request.Body)
+	if err != nil {
+		return err
+	}
+	return json.Unmarshal(data, dst)
+}
+
+func failLoginBody(c *gin.Context, err error, message string) {
+	var tooLarge *http.MaxBytesError
+	if errors.As(err, &tooLarge) {
+		failKey(c, http.StatusRequestEntityTooLarge, "request_too_large", "请求体过大")
+		return
+	}
+	failKey(c, http.StatusBadRequest, "invalid_request", message)
 }
 
 type passwordUpdateRequest struct {
@@ -171,8 +199,8 @@ func (h *AuthHandler) Login(c *gin.Context) {
 	}
 
 	var req loginRequest
-	if err := c.ShouldBindJSON(&req); err != nil || req.Email == "" || req.Password == "" {
-		failKey(c, http.StatusBadRequest, "invalid_request", "请输入邮箱和密码")
+	if err := readLoginJSON(c, &req); err != nil || req.Email == "" || req.Password == "" {
+		failLoginBody(c, err, "请输入邮箱和密码")
 		return
 	}
 
@@ -208,8 +236,8 @@ func (h *AuthHandler) LDAPLogin(c *gin.Context) {
 	}
 
 	var req ldapLoginRequest
-	if err := c.ShouldBindJSON(&req); err != nil || req.Username == "" || req.Password == "" {
-		failKey(c, http.StatusBadRequest, "invalid_request", "请输入LDAP用户名和密码")
+	if err := readLoginJSON(c, &req); err != nil || req.Username == "" || req.Password == "" {
+		failLoginBody(c, err, "请输入LDAP用户名和密码")
 		return
 	}
 

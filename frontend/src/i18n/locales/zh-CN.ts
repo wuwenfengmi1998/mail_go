@@ -146,6 +146,8 @@ export default {
       organizer: '组织者',
       status: '当前状态',
       cancelled: '已取消',
+      removeEvent: '从日历删除',
+      confirmRemove: '确定从你的日历中删除「{title}」吗？',
       noTitle: '（无标题）',
       responseFailed: '回复失败，请稍后重试',
       submitting: '提交中…',

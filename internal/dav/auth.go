@@ -11,7 +11,6 @@ import (
 	"time"
 
 	"mail_go/internal/db"
-	"mail_go/internal/store"
 )
 
 type ctxKey int
@@ -110,22 +109,23 @@ func writeUnauthorized(w http.ResponseWriter) {
 	http.Error(w, "Unauthorized", http.StatusUnauthorized)
 }
 
-// isSecureRequest 判断请求是否经由 HTTPS 到达（直连 TLS 或可信反代）。
-// 本机回环连接放行，便于本地调试与测试；外部明文请求不提示 Basic，
-// 避免密码以明文传输。
+// Accept TLS directly or a single scheme value from a local reverse proxy.
 func isSecureRequest(r *http.Request) bool {
 	if r.TLS != nil {
-		return true
-	}
-	proto := strings.TrimSpace(strings.Split(r.Header.Get("X-Forwarded-Proto"), ",")[0])
-	if strings.EqualFold(proto, "https") {
 		return true
 	}
 	host, _, err := net.SplitHostPort(r.RemoteAddr)
 	if err != nil {
 		host = r.RemoteAddr
 	}
-	return store.IsLoopbackIP(host)
+	peer := net.ParseIP(host)
+	loopbackProxy := peer.Equal(net.IPv4(127, 0, 0, 1)) || peer.Equal(net.IPv6loopback)
+	_, unixProxy := r.Context().Value(http.LocalAddrContextKey).(*net.UnixAddr)
+	if !loopbackProxy && !unixProxy {
+		return false
+	}
+	proto := r.Header.Values("X-Forwarded-Proto")
+	return len(proto) == 1 && strings.EqualFold(strings.TrimSpace(proto[0]), "https")
 }
 
 func (s *Server) requestIP(r *http.Request) string {

@@ -7,39 +7,65 @@ import (
 	"mail_go/internal/storage"
 
 	"gorm.io/gorm"
+	"gorm.io/gorm/clause"
 )
 
-// PurgeMessages 永久删除一批邮件：逐封删除附件文件并回退其占用的配额、
-// 删除附件记录，最后批量删除邮件记录。Web 删除/清空、IMAP EXPUNGE、
-// POP3 删除共用本入口，保证磁盘文件、配额与数据库三者一致。
-// att 为 nil 时跳过文件清理（仍回退配额并删除记录，测试与降级场景使用）。
+// PurgeMessages deletes the current records and refunds their quota together.
+// Attachment files are removed only after the transaction succeeds.
 func (s *Stores) PurgeMessages(att *storage.AttachmentStorage, userID uint, msgs []db.Message) error {
 	ids := make([]uint, 0, len(msgs))
-	for i := range msgs {
-		// 邮件记录本身占用的配额（RawData + 正文）。历史邮件 SizeBytes=0，
-		// 当初未按正文计费，此处自然不退，避免 used_bytes 变负。
-		if msgs[i].SizeBytes > 0 {
-			_ = s.Users.UpdateUsedBytes(userID, -msgs[i].SizeBytes)
-		}
-		attachments, err := s.Attachments.ListByMessage(msgs[i].ID)
-		if err != nil {
-			log.Printf("store: 查询附件失败 msg=%d: %v", msgs[i].ID, err)
-		}
-		for _, a := range attachments {
-			if att != nil {
-				_ = att.Delete(a.FilePath)
-			}
-			_ = s.Users.UpdateUsedBytes(userID, -a.FileSize)
-		}
-		if err := s.Attachments.DeleteByMessage(msgs[i].ID); err != nil {
-			log.Printf("store: 删除附件记录失败 msg=%d: %v", msgs[i].ID, err)
-		}
-		ids = append(ids, msgs[i].ID)
+	for _, msg := range msgs {
+		ids = append(ids, msg.ID)
 	}
 	if len(ids) == 0 {
 		return nil
 	}
-	return s.Mails.DeleteMany(ids)
+	var files []string
+	if err := s.database.Transaction(func(tx *gorm.DB) error {
+		var refund int64
+		const batchSize = 500
+		for start := 0; start < len(ids); start += batchSize {
+			var current []db.Message
+			if err := tx.Clauses(clause.Locking{Strength: "UPDATE"}).Select("id", "size_bytes").
+				Where("user_id = ? AND id IN ?", userID, ids[start:min(start+batchSize, len(ids))]).Find(&current).Error; err != nil {
+				return err
+			}
+			deletedIDs := make([]uint, 0, len(current))
+			for _, msg := range current {
+				deletedIDs = append(deletedIDs, msg.ID)
+				refund += msg.SizeBytes
+			}
+			if len(deletedIDs) == 0 {
+				continue
+			}
+			var attachments []db.Attachment
+			if err := tx.Clauses(clause.Locking{Strength: "UPDATE"}).Select("file_path", "file_size").
+				Where("message_id IN ?", deletedIDs).Find(&attachments).Error; err != nil {
+				return err
+			}
+			for _, a := range attachments {
+				files = append(files, a.FilePath)
+				refund += a.FileSize
+			}
+			if err := tx.Where("message_id IN ?", deletedIDs).Delete(&db.Attachment{}).Error; err != nil {
+				return err
+			}
+			if err := newMailStore(tx).DeleteMany(deletedIDs); err != nil {
+				return err
+			}
+		}
+		return refundMailQuota(tx, userID, refund)
+	}); err != nil {
+		return err
+	}
+	if att != nil {
+		for _, file := range files {
+			if err := att.Delete(file); err != nil {
+				log.Printf("store: 删除附件文件 %q 失败: %v", file, err)
+			}
+		}
+	}
+	return nil
 }
 
 // DeleteAttachment 删除附件记录并回退所属用户的附件配额（事务内完成）。
@@ -57,13 +83,14 @@ func (s *Stores) DeleteAttachment(att *db.Attachment, ownerID uint) error {
 		if res.RowsAffected == 0 {
 			return ErrRecordNotFound
 		}
-		if ownerID != 0 && att.FileSize > 0 {
-			return tx.Model(&db.User{}).Where("id = ?", ownerID).
-				Update("used_bytes", gorm.Expr(
-					"CASE WHEN used_bytes >= ? THEN used_bytes - ? ELSE 0 END",
-					att.FileSize, att.FileSize,
-				)).Error
-		}
-		return nil
+		return refundMailQuota(tx, ownerID, att.FileSize)
 	})
+}
+
+func refundMailQuota(tx *gorm.DB, userID uint, size int64) error {
+	if userID == 0 || size <= 0 {
+		return nil
+	}
+	return tx.Model(&db.User{}).Where("id = ?", userID).
+		Update("used_bytes", gorm.Expr("CASE WHEN used_bytes >= ? THEN used_bytes - ? ELSE 0 END", size, size)).Error
 }

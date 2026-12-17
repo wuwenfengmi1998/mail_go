@@ -36,7 +36,7 @@ func startIntegrationServerWithConfig(t *testing.T, cfg config.IMAPConfig) (*sto
 	if err != nil {
 		t.Fatalf("open sqlite: %v", err)
 	}
-	if err := gdb.AutoMigrate(&db.User{}, &db.Domain{}, &db.Message{}, &db.ProtocolLog{}, &db.BanEntry{}, &db.MailboxState{}, &db.Mailbox{}, &db.AutoClassifyRule{}); err != nil {
+	if err := gdb.AutoMigrate(&db.User{}, &db.Domain{}, &db.Message{}, &db.Attachment{}, &db.ProtocolLog{}, &db.BanEntry{}, &db.MailboxState{}, &db.Mailbox{}, &db.AutoClassifyRule{}); err != nil {
 		t.Fatalf("migrate: %v", err)
 	}
 	stores := store.NewStores(gdb)
@@ -56,10 +56,33 @@ func startIntegrationServerWithConfig(t *testing.T, cfg config.IMAPConfig) (*sto
 	if err != nil {
 		t.Fatalf("listen: %v", err)
 	}
-	t.Cleanup(func() { ln.Close() })
-
 	imapSrv := srv.newServer(ln.Addr().String(), nil)
-	go imapSrv.Serve(ln)
+	done := make(chan struct{})
+	go func() {
+		defer close(done)
+		_ = imapSrv.Serve(ln)
+	}()
+	t.Cleanup(func() {
+		_ = ln.Close()
+		<-done
+		_ = imapSrv.Close()
+
+		// LOGOUT can reply before session.Close finishes updating SQLite.
+		deadline := time.Now().Add(2 * time.Second)
+		for {
+			srv.mu.Lock()
+			active := len(srv.sessions)
+			srv.mu.Unlock()
+			if active == 0 {
+				break
+			}
+			if time.Now().After(deadline) {
+				t.Errorf("IMAP teardown left %d active sessions", active)
+				break
+			}
+			time.Sleep(5 * time.Millisecond)
+		}
+	})
 
 	return stores, ln.Addr().String()
 }

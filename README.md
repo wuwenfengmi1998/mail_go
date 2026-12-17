@@ -453,7 +453,7 @@ either way, the password must be changed on first login.
 ### 10. CalDAV / CardDAV (Thunderbird Calendar, Contacts, Tasks)
 
 CalDAV (RFC 4791) and CardDAV (RFC 6352) are mounted on the existing Web server port — no extra port or configuration is needed.
-Authentication uses the mailbox address and password via HTTP Basic (HTTPS only, except loopback debugging).
+Authentication uses the mailbox address and password via HTTP Basic over HTTPS.
 On first access each user gets an auto-created default calendar `Calendar` (supporting both `VEVENT` and `VTODO`) and address book `Contacts`.
 
 **Thunderbird setup** (replace the domain with yours):
@@ -465,6 +465,7 @@ On first access each user gets an auto-created default calendar `Calendar` (supp
 `https://mail.example.com/.well-known/caldav` and `/carddav` also work (301 redirects to the paths above).
 Make sure the reverse proxy passes the `Authorization` header and WebDAV methods (`PROPFIND`, `REPORT`, `PUT`, `DELETE`, `MKCOL`, etc.) through;
 set `client_max_body_size` to at least `4m` if you use Nginx (the per-resource limit is 2 MB).
+When terminating TLS at the proxy, connect to MailGo over loopback or a Unix socket and replace the incoming `X-Forwarded-Proto` with the actual client scheme. Unix sockets use mode `0660`, so the proxy user needs permission to access the socket and its parent directory.
 
 **Auto-discovery when the mailbox domain differs from the Web host** (e.g. `kevin@lmve.net` with Web at `mail.lmve.net`):
 clients discover using the mailbox domain `lmve.net`, so either:

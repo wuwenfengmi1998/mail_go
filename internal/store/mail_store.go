@@ -17,11 +17,15 @@ var (
 	ErrInvalidCredentials = errors.New("用户名或密码错误")
 	ErrUserInactive       = errors.New("用户已被禁用")
 	ErrRecordNotFound     = errors.New("记录不存在")
+	ErrMailOverQuota      = errors.New("邮件存储配额不足")
 )
 
 // MailStore defines the interface for mail message operations.
 type MailStore interface {
+	// Create inserts a message whose quota has already been reserved by its caller.
 	Create(msg *db.Message) error
+	// CreateWithQuota charges and inserts all messages in one transaction.
+	CreateWithQuota(messages ...*db.Message) error
 	GetByID(id uint) (*db.Message, error)
 	// FindByMessageID 在当前用户邮箱内按 Message-ID 查找原邮件（回复来源），
 	// 优先非 Trash/Junk 副本。
@@ -92,6 +96,32 @@ func (s *mailStoreGorm) Create(msg *db.Message) error {
 		msg.Date = msg.Date.UTC()
 	}
 	return s.db.Create(msg).Error
+}
+
+func (s *mailStoreGorm) CreateWithQuota(messages ...*db.Message) error {
+	if len(messages) == 0 {
+		return nil
+	}
+	return s.db.Transaction(func(tx *gorm.DB) error {
+		users := newUserStore(tx)
+		mails := newMailStore(tx)
+		for _, msg := range messages {
+			msg.SizeBytes = db.MessageContentBytes(msg.RawData, msg.TextBody, msg.HtmlBody)
+			if msg.SizeBytes > 0 {
+				reserved, err := users.TryReserveQuota(msg.UserID, msg.SizeBytes)
+				if err != nil {
+					return err
+				}
+				if !reserved {
+					return ErrMailOverQuota
+				}
+			}
+			if err := mails.Create(msg); err != nil {
+				return err
+			}
+		}
+		return nil
+	})
 }
 
 // GetByID retrieves a message by primary key.

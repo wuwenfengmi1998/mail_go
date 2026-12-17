@@ -160,6 +160,9 @@ export interface CalendarInvite {
   attendees?: CalendarInviteAttendee[]
   attendee?: CalendarInviteAttendee
   can_respond: boolean
+  can_remove?: boolean
+  event_etag?: string
+  event_title?: string
   cancelled: boolean
   response?: string
 }

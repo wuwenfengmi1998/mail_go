@@ -93,17 +93,18 @@ export function getMessage(id: number): Promise<MessageDetail> {
   return request<MessageDetail>(`/messages/${id}`)
 }
 
-export type CalendarInviteAction = 'accept' | 'tentative' | 'decline'
+export type CalendarInviteAction = 'accept' | 'tentative' | 'decline' | 'remove'
 
 export function respondCalendarInvite(
   id: number,
   action: CalendarInviteAction,
+  eventETag?: string,
 ): Promise<{ response: string; uid: string }> {
   return request<{ response: string; uid: string }>(
     `/messages/${id}/calendar-invite/respond`,
     {
       method: 'POST',
-      body: JSON.stringify({ action }),
+      body: JSON.stringify({ action, event_etag: eventETag }),
     },
   )
 }

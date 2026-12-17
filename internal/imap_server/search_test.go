@@ -1,6 +1,7 @@
 package imap_server
 
 import (
+	"errors"
 	"slices"
 	"strings"
 	"testing"
@@ -349,6 +350,64 @@ func TestAppendAndCopyPersistAnsweredDraft(t *testing.T) {
 	draft := searchUIDs(t, c, &imap.SearchCriteria{Flag: []imap.Flag{imap.FlagDraft}})
 	if len(answered) != 1 || !slices.Equal(answered, draft) {
 		t.Fatalf("COPY flags: answered=%v draft=%v, want 同一封且保留两个标志", answered, draft)
+	}
+}
+
+func TestAppendAndCopyEnforceQuota(t *testing.T) {
+	stores, addr := startIntegrationServer(t)
+	user, err := stores.Users.GetByID(1)
+	if err != nil {
+		t.Fatal(err)
+	}
+	raw := "From: alice@example.com\r\nSubject: draft\r\n\r\nbody\r\n"
+	size := int64(len(raw) + len("body\r\n"))
+	user.QuotaBytes = 3 * size
+	if err := stores.Users.Update(user); err != nil {
+		t.Fatal(err)
+	}
+
+	c := loginAndSelect(t, addr)
+	appendMessage := func() (*imap.AppendData, error) {
+		t.Helper()
+		cmd := c.Append("INBOX", int64(len(raw)), nil)
+		if _, err := cmd.Write([]byte(raw)); err != nil {
+			t.Fatal(err)
+		}
+		if err := cmd.Close(); err != nil {
+			t.Fatal(err)
+		}
+		return cmd.Wait()
+	}
+	first, err := appendMessage()
+	if err != nil {
+		t.Fatal(err)
+	}
+	second, err := appendMessage()
+	if err != nil {
+		t.Fatal(err)
+	}
+	if _, err := c.Select("INBOX", nil).Wait(); err != nil {
+		t.Fatal(err)
+	}
+	assertOverQuota := func(err error) {
+		t.Helper()
+		var imapErr *imap.Error
+		if !errors.As(err, &imapErr) || imapErr.Code != imap.ResponseCodeOverQuota {
+			t.Fatalf("got %v, want OVERQUOTA", err)
+		}
+	}
+	_, err = c.Copy(imap.UIDSetNum(first.UID, second.UID), "Drafts").Wait()
+	assertOverQuota(err)
+	if count, err := stores.Mails.CountByUserAndFolder(user.ID, "Drafts"); err != nil || count != 0 {
+		t.Fatalf("Drafts count = %d, err = %v, want zero", count, err)
+	}
+	if _, err := appendMessage(); err != nil {
+		t.Fatalf("append after rolled-back COPY: %v", err)
+	}
+	_, err = appendMessage()
+	assertOverQuota(err)
+	if updated, err := stores.Users.GetByID(user.ID); err != nil || updated.UsedBytes != 3*size {
+		t.Fatalf("user = %+v, err = %v, want used_bytes = %d", updated, err, 3*size)
 	}
 }
 

@@ -1,10 +1,13 @@
 package dav
 
 import (
+	"errors"
 	"strings"
 	"testing"
 
 	"mail_go/internal/db"
+	"mail_go/internal/imip"
+	"mail_go/internal/store"
 )
 
 func invitationICS(uid string) []byte {
@@ -44,7 +47,8 @@ func TestImportCalendarInvitationUsesUIDAndNormalizesTimezone(t *testing.T) {
 	_, stores, user := newDAVTestServer(t)
 	svc := NewPIMService(stores)
 	const uid = "import-uid-1"
-	if err := svc.ImportCalendarInvitation(user.ID, testEmail, "ACCEPTED", invitationICS(uid)); err != nil {
+	inv := parsedTestInvitation(t, uid, testEmail)
+	if err := svc.ImportCalendarInvitation(user.ID, testEmail, "ACCEPTED", inv, false); err != nil {
 		t.Fatalf("ImportCalendarInvitation: %v", err)
 	}
 	coll, err := stores.Dav.GetCollection(user.ID, db.DavKindCalendar, "default")
@@ -76,7 +80,10 @@ func TestImportCalendarInvitationUsesUIDAndNormalizesTimezone(t *testing.T) {
 	}
 
 	// Accepting an update overwrites the same resource instead of duplicating it.
-	if err := svc.ImportCalendarInvitation(user.ID, testEmail, "TENTATIVE", invitationICS(uid)); err != nil {
+	if err := svc.ImportCalendarInvitation(user.ID, testEmail, "TENTATIVE", inv, false); !errors.Is(err, ErrCalendarInvitationMismatch) {
+		t.Fatalf("unverified update = %v", err)
+	}
+	if err := svc.ImportCalendarInvitation(user.ID, testEmail, "TENTATIVE", inv, true); err != nil {
 		t.Fatalf("second ImportCalendarInvitation: %v", err)
 	}
 	resources, _ = stores.Dav.ListResources(coll.ID)
@@ -86,23 +93,37 @@ func TestImportCalendarInvitationUsesUIDAndNormalizesTimezone(t *testing.T) {
 	if !strings.Contains(resources[0].Data, "PARTSTAT=TENTATIVE") {
 		t.Fatalf("attendance update missing TENTATIVE:\n%s", resources[0].Data)
 	}
+	if err := svc.DeleteCalendarInvitation(user.ID, &res); !errors.Is(err, store.ErrDavPreconditionFailed) {
+		t.Fatalf("deleting old event snapshot = %v", err)
+	}
 
-	if err := svc.RemoveCalendarInvitation(user.ID, uid); err != nil {
-		t.Fatalf("RemoveCalendarInvitation: %v", err)
+	target, _, err := svc.CalendarInvitationTarget(user.ID, testEmail, inv)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if err := svc.DeleteCalendarInvitation(user.ID, target); err != nil {
+		t.Fatalf("DeleteCalendarInvitation: %v", err)
 	}
 	resources, _ = stores.Dav.ListResources(coll.ID)
 	if len(resources) != 0 {
 		t.Fatalf("resources after cancel = %d, want 0", len(resources))
-	}
-	if err := svc.RemoveCalendarInvitation(user.ID, uid); err != nil {
-		t.Fatalf("second RemoveCalendarInvitation: %v", err)
 	}
 }
 
 func TestImportCalendarInvitationRequiresMatchingAttendee(t *testing.T) {
 	_, stores, user := newDAVTestServer(t)
 	svc := NewPIMService(stores)
-	if err := svc.ImportCalendarInvitation(user.ID, "someone-else@lmve.net", "ACCEPTED", invitationICS("uid-no-match")); err == nil {
+	const otherMailbox = "someone-else@lmve.net"
+	if err := svc.ImportCalendarInvitation(user.ID, otherMailbox, "ACCEPTED", parsedTestInvitation(t, "uid-no-match", otherMailbox), true); err == nil {
 		t.Fatal("expected no matching attendee error")
 	}
+}
+
+func parsedTestInvitation(t *testing.T, uid, mailbox string) *imip.Invitation {
+	t.Helper()
+	inv, err := imip.BuildInvitation(&imip.Parts{HasCalendar: true, CalendarText: string(invitationICS(uid))}, mailbox)
+	if err != nil {
+		t.Fatal(err)
+	}
+	return inv
 }

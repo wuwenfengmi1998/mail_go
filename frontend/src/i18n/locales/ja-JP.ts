@@ -146,6 +146,8 @@ export default {
       organizer: '主催者',
       status: '現在の状態',
       cancelled: 'キャンセル済み',
+      removeEvent: 'カレンダーから削除',
+      confirmRemove: '「{title}」をカレンダーから削除しますか？',
       noTitle: '（無題）',
       responseFailed: '返信に失敗しました。もう一度お試しください',
       submitting: '送信中…',

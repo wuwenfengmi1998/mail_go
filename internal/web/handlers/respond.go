@@ -2,6 +2,7 @@ package handlers
 
 import (
 	"net/http"
+	"net/mail"
 	"os"
 	"strconv"
 	"strings"
@@ -260,6 +261,14 @@ func toMessageDetail(message *db.Message, attachments []db.Attachment, ownerUser
 
 // splitAddress 解析 RFC 5322 地址并解码 RFC 2047 编码字。
 func splitAddress(raw string) (name, email string) {
+	raw = strings.TrimSpace(raw)
+	parser := mail.AddressParser{WordDecoder: mailutil.NewWordDecoder()}
+	if addr, err := parser.Parse(raw); err == nil {
+		if addr.Name == "" {
+			return addr.Address, addr.Address
+		}
+		return addr.Name, addr.Address
+	}
 	value := strings.TrimSpace(mailutil.DecodeRFC2047(raw))
 	if value == "" {
 		return "", ""

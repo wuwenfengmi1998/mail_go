@@ -60,11 +60,16 @@ type Invitation struct {
 	Attendees   []Attendee `json:"attendees,omitempty"`
 	Attendee    *Attendee  `json:"attendee,omitempty"`
 	CanRespond  bool       `json:"can_respond"`
+	CanRemove   bool       `json:"can_remove,omitempty"`
+	EventETag   string     `json:"event_etag,omitempty"`
+	EventTitle  string     `json:"event_title,omitempty"`
 	Cancelled   bool       `json:"cancelled"`
 	Response    string     `json:"response,omitempty"`
 	// CalendarText is the original VCALENDAR, used when importing the event
 	// into the user's calendar or when building a reply.
-	CalendarText string `json:"-"`
+	CalendarText     string `json:"-"`
+	SingleOccurrence bool   `json:"-"`
+	ValidSequence    bool   `json:"-"`
 }
 
 // ExtractParts reads text/plain, text/html and text/calendar parts from raw
@@ -154,40 +159,49 @@ func BuildInvitation(parts *Parts, mailbox string) (*Invitation, error) {
 	}
 
 	uid, _ := event.Props.Text(ical.PropUID)
+	uid = strings.TrimSpace(uid)
 	summary, _ := event.Props.Text(ical.PropSummary)
 	description, _ := event.Props.Text(ical.PropDescription)
 	location, _ := event.Props.Text(ical.PropLocation)
 	sequence := 0
+	validSequence := true
 	if seqProp := event.Props.Get(ical.PropSequence); seqProp != nil {
-		if parsed, err := strconv.Atoi(strings.TrimSpace(seqProp.Value)); err == nil {
+		if parsed, err := strconv.Atoi(strings.TrimSpace(seqProp.Value)); err == nil && parsed >= 0 && len(event.Props.Values(ical.PropSequence)) == 1 {
 			sequence = parsed
+		} else {
+			validSequence = false
 		}
 	}
 
-	organizer := firstCalendarAddress(event.Props.Values(ical.PropOrganizer))
+	var organizer *Address
+	if organizers := event.Props.Values(ical.PropOrganizer); len(organizers) == 1 {
+		organizer = firstCalendarAddress(organizers)
+	}
 	attendees := calendarAttendees(event.Props.Values(ical.PropAttendee))
 	matched := matchAttendee(attendees, mailbox)
 
 	start, end, allDay, _ := eventTimes(event)
 
 	inv := &Invitation{
-		Method:       method,
-		UID:          uid,
-		Sequence:     sequence,
-		Summary:      summary,
-		Description:  description,
-		Location:     location,
-		Start:        start,
-		End:          end,
-		AllDay:       allDay,
-		Organizer:    organizer,
-		Attendees:    attendees,
-		Attendee:     matched,
-		CanRespond:   false,
-		Cancelled:    method == "CANCEL" || status == "CANCELLED",
-		CalendarText: parts.CalendarText,
+		Method:           method,
+		UID:              uid,
+		Sequence:         sequence,
+		Summary:          summary,
+		Description:      description,
+		Location:         location,
+		Start:            start,
+		End:              end,
+		AllDay:           allDay,
+		Organizer:        organizer,
+		Attendees:        attendees,
+		Attendee:         matched,
+		CanRespond:       false,
+		Cancelled:        method == "CANCEL" || status == "CANCELLED",
+		CalendarText:     parts.CalendarText,
+		SingleOccurrence: event.Props.Get("RECURRENCE-ID") != nil,
+		ValidSequence:    validSequence,
 	}
-	if method == "REQUEST" && matched != nil && organizer != nil && uid != "" &&
+	if method == "REQUEST" && !inv.Cancelled && matched != nil && organizer != nil && uid != "" &&
 		!strings.EqualFold(strings.TrimSpace(mailbox), organizer.Email) {
 		inv.CanRespond = true
 	}

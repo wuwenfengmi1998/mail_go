@@ -314,8 +314,9 @@ var en = map[string]string{
 	"请输入收件人":                  "Please enter a recipient",
 	"回复的原邮件无效":                "Invalid message to reply to",
 	"配额检查失败，请稍后重试":            "Quota check failed, please try again later",
-	"附件超出配额限制。已用 %s / 总配额 %s": "Attachments exceed the quota. Used %s / total %s",
-	"收件人 %s 邮箱配额不足，无法投递附件":    "Recipient %s has insufficient quota to receive attachments",
+	"邮件超出配额限制。已用 %s / 总配额 %s": "Message exceeds the quota. Used %s / total %s",
+	"收件人 %s 邮箱配额不足，无法投递邮件":    "Recipient %s has insufficient quota to receive this message",
+	"请求体过大":                   "Request body is too large",
 	"外部投递未启用":                 "Outbound delivery is not enabled",
 	"外部收件人过多：最多 %d 个":         "Too many external recipients: maximum %d",
 	"外发邮件入队失败 (%s): %v":       "Failed to enqueue outbound mail (%s): %v",
@@ -465,6 +466,8 @@ var en = map[string]string{
 	"更新日历失败，请稍后重试":           "Failed to update the calendar, please try again later",
 	"发送日历邀请回复失败: %v":           "Failed to send the calendar invitation reply: %v",
 	"保存邀请状态失败，请稍后重试":         "Failed to save the invitation status, please try again later",
+	"无法验证日历取消通知的组织者":          "The organizer of this cancellation could not be verified",
+	"日历事件与此通知不匹配或已更新，请刷新后重试": "The calendar event has changed or does not match this notice. Refresh and try again.",
 }
 
 // ja 日文目录：key 为界面中的原始中文字符串；缺译回退英文目录。
@@ -780,8 +783,9 @@ var ja = map[string]string{
 	"请输入收件人":                  "宛先を入力してください",
 	"回复的原邮件无效":                "返信元のメールが無効です",
 	"配额检查失败，请稍后重试":            "容量チェックに失敗しました。後でもう一度お試しください",
-	"附件超出配额限制。已用 %s / 总配额 %s": "添付ファイルが容量を超えています。使用 %s / 合計 %s",
-	"收件人 %s 邮箱配额不足，无法投递附件":    "受信者 %s の容量が不足しているため添付ファイルを配信できません",
+	"邮件超出配额限制。已用 %s / 总配额 %s": "メールが容量を超えています。使用 %s / 合計 %s",
+	"收件人 %s 邮箱配额不足，无法投递邮件":    "受信者 %s の容量が不足しているためメールを配信できません",
+	"请求体过大":                   "リクエスト本文が大きすぎます",
 	"外部投递未启用":                 "外部送信は有効ではありません",
 	"外部收件人过多：最多 %d 个":         "外部宛先が多すぎます：最大 %d 件",
 	"外发邮件入队失败 (%s): %v":       "外部メールのキュー登録に失敗しました (%s): %v",
@@ -931,4 +935,6 @@ var ja = map[string]string{
 	"更新日历失败，请稍后重试":           "カレンダーを更新できません。後でもう一度お試しください",
 	"发送日历邀请回复失败: %v":           "カレンダー招待の返信送信に失敗しました: %v",
 	"保存邀请状态失败，请稍后重试":         "招待の状態を保存できません。後でもう一度お試しください",
+	"无法验证日历取消通知的组织者":          "キャンセル通知の主催者を確認できませんでした",
+	"日历事件与此通知不匹配或已更新，请刷新后重试": "予定が変更されたか、この通知と一致しません。再読み込みしてからお試しください。",
 }

@@ -292,6 +292,7 @@ function resizeFrame() {
           class="border-b border-line px-5 py-4 sm:px-7"
         >
           <CalendarInviteCard
+            :key="message.id"
             :invite="message.calendar_invite"
             :message-id="message.id"
             @responded="load"

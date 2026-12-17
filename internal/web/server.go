@@ -420,7 +420,11 @@ func (ws *WebServer) Start() error {
 		if err != nil {
 			return fmt.Errorf("监听 Unix socket 失败 %s: %w", addr, err)
 		}
-		os.Chmod(addr, 0666)
+		// Only the service owner and its group may assert proxy headers over this socket.
+		if err := os.Chmod(addr, 0660); err != nil {
+			_ = listener.Close()
+			return fmt.Errorf("设置 Unix socket 权限失败 %s: %w", addr, err)
+		}
 
 		return ws.engine.RunListener(listener)
 	}

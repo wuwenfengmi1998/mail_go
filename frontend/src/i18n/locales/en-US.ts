@@ -146,6 +146,8 @@ export default {
       organizer: 'Organizer',
       status: 'Status',
       cancelled: 'Cancelled',
+      removeEvent: 'Remove from calendar',
+      confirmRemove: 'Remove “{title}” from your calendar?',
       noTitle: '(No title)',
       responseFailed: 'Failed to respond, please try again',
       submitting: 'Submitting…',

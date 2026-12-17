@@ -7,6 +7,7 @@ import (
 	"io"
 	"log"
 	"mime"
+	"mime/multipart"
 	"net/http"
 	"net/mail"
 	"path/filepath"
@@ -36,21 +37,21 @@ type pendingAttachment struct {
 	data        []byte
 }
 
-// attachmentQuotaLedger 记录一次写信流程中按用户预扣/实际落库的附件字节数。
+// mailQuotaLedger 记录本次写信中按用户预扣和落库的邮件及附件字节数。
 // 任何提前退出路径都通过 reconcile 退还「预扣 - 落库」的差额，避免配额泄漏。
-type attachmentQuotaLedger struct {
+type mailQuotaLedger struct {
 	reserved map[uint]int64
 	stored   map[uint]int64
 }
 
-func newAttachmentQuotaLedger() *attachmentQuotaLedger {
-	return &attachmentQuotaLedger{
+func newMailQuotaLedger() *mailQuotaLedger {
+	return &mailQuotaLedger{
 		reserved: make(map[uint]int64),
 		stored:   make(map[uint]int64),
 	}
 }
 
-func (l *attachmentQuotaLedger) reserve(stores *store.Stores, userID uint, amount int64) (bool, error) {
+func (l *mailQuotaLedger) reserve(stores *store.Stores, userID uint, amount int64) (bool, error) {
 	if amount <= 0 {
 		return true, nil
 	}
@@ -62,13 +63,13 @@ func (l *attachmentQuotaLedger) reserve(stores *store.Stores, userID uint, amoun
 	return true, nil
 }
 
-func (l *attachmentQuotaLedger) addStored(userID uint, amount int64) {
+func (l *mailQuotaLedger) addStored(userID uint, amount int64) {
 	if amount > 0 {
 		l.stored[userID] += amount
 	}
 }
 
-func (l *attachmentQuotaLedger) reconcile(stores *store.Stores) {
+func (l *mailQuotaLedger) reconcile(stores *store.Stores) {
 	for userID, reserved := range l.reserved {
 		if refund := reserved - l.stored[userID]; refund > 0 {
 			_ = stores.Users.UpdateUsedBytes(userID, -refund)
@@ -231,10 +232,13 @@ func (h *MailHandler) seqOfFolder(userID uint, folder string, msgID uint) uint32
 }
 
 // purgeMessages 永久删除邮件（含附件文件与配额回退）。
-func (h *MailHandler) purgeMessages(userID uint, msgs []db.Message) {
+func (h *MailHandler) purgeMessages(c *gin.Context, userID uint, msgs []db.Message) bool {
 	if err := h.stores.PurgeMessages(h.storage, userID, msgs); err != nil {
 		log.Printf("web: 删除邮件失败: %v", err)
+		failKey(c, http.StatusInternalServerError, "delete_failed", "删除失败")
+		return false
 	}
+	return true
 }
 
 // failMailboxError 把邮箱服务层错误映射为统一的 HTTP 响应。
@@ -670,6 +674,8 @@ func (h *MailHandler) View(c *gin.Context) {
 	ok(c, detail)
 }
 
+const maxComposeBodyBytes = 64 * 1024 * 1024
+
 // DoSend 处理网页写信：本地投递 + 外发入队 + Sent 副本 + 附件落库。
 func (h *MailHandler) DoSend(c *gin.Context) {
 	userID := c.GetUint("userID")
@@ -677,6 +683,25 @@ func (h *MailHandler) DoSend(c *gin.Context) {
 	currentUser, _ := currentUserVal.(*db.User)
 	if currentUser == nil {
 		failKey(c, http.StatusUnauthorized, "unauthenticated", "未登录")
+		return
+	}
+	if c.Request.ContentLength > maxComposeBodyBytes {
+		failKey(c, http.StatusRequestEntityTooLarge, "request_too_large", "请求体过大")
+		return
+	}
+	c.Request.Body = http.MaxBytesReader(c.Writer, c.Request.Body, maxComposeBodyBytes)
+	var form *multipart.Form
+	err := c.Request.ParseForm()
+	if err == nil {
+		form, err = c.MultipartForm()
+	}
+	var tooLarge *http.MaxBytesError
+	if errors.As(err, &tooLarge) || errors.Is(err, multipart.ErrMessageTooLarge) {
+		failKey(c, http.StatusRequestEntityTooLarge, "request_too_large", "请求体过大")
+		return
+	}
+	if err != nil && !errors.Is(err, http.ErrNotMultipart) {
+		failKey(c, http.StatusBadRequest, "invalid_request", "请求无效")
 		return
 	}
 
@@ -710,63 +735,32 @@ func (h *MailHandler) DoSend(c *gin.Context) {
 		replyTarget = original
 	}
 
-	form, multipartErr := c.MultipartForm()
 	attachments := make([]pendingAttachment, 0)
 	var attachmentTotal int64
-	ledger := newAttachmentQuotaLedger()
-	defer ledger.reconcile(h.stores)
-
-	if multipartErr == nil {
-		files := form.File["attachments"]
-		if len(files) > 0 {
-			var totalNewSize int64
-			for _, file := range files {
-				totalNewSize += file.Size
-			}
-			// 先预扣发件人 Sent 副本的附件配额；实际读取量在下方按
-			// attachmentTotal 重新计算，未落库部分由 ledger 统一退还。
-			reserved, err := ledger.reserve(h.stores, userID, totalNewSize)
+	if form != nil {
+		for _, file := range form.File["attachments"] {
+			f, err := file.Open()
 			if err != nil {
-				failKey(c, http.StatusInternalServerError, "quota_check_failed", "配额检查失败，请稍后重试")
-				return
+				continue
 			}
-			if !reserved {
-				user, _ := h.stores.Users.GetByID(userID)
-				usedBytes, quotaBytes := currentUser.UsedBytes, currentUser.QuotaBytes
-				if user != nil {
-					usedBytes, quotaBytes = user.UsedBytes, user.QuotaBytes
-				}
-				failKey(c, http.StatusBadRequest, "quota_exceeded",
-					"附件超出配额限制。已用 %s / 总配额 %s", formatBytes(usedBytes), formatBytes(quotaBytes))
-				return
+			buf, readErr := io.ReadAll(f)
+			f.Close()
+			if readErr != nil {
+				continue
 			}
 
-			for _, file := range files {
-				f, err := file.Open()
-				if err != nil {
-					continue
-				}
-				buf, readErr := io.ReadAll(f)
-				f.Close()
-				if readErr != nil {
-					continue
-				}
-
-				contentType := "application/octet-stream"
-				ext := strings.ToLower(filepath.Ext(file.Filename))
-				if ct, ok := mimeTypes[ext]; ok {
-					contentType = ct
-				}
-
-				attachments = append(attachments, pendingAttachment{
-					filename:    file.Filename,
-					contentType: contentType,
-					data:        buf,
-				})
+			contentType := "application/octet-stream"
+			ext := strings.ToLower(filepath.Ext(file.Filename))
+			if ct, ok := mimeTypes[ext]; ok {
+				contentType = ct
 			}
-			for _, att := range attachments {
-				attachmentTotal += int64(len(att.data))
-			}
+
+			attachments = append(attachments, pendingAttachment{
+				filename:    file.Filename,
+				contentType: contentType,
+				data:        buf,
+			})
+			attachmentTotal += int64(len(buf))
 		}
 	}
 
@@ -788,9 +782,40 @@ func (h *MailHandler) DoSend(c *gin.Context) {
 		localUsers = append(localUsers, user)
 	}
 
-	// 本地收件人的 INBOX 副本也会保存独立附件，必须按投递份数为其预扣
-	// 配额；与 SMTP 入站行为一致，任一收件人配额不足则整封拒绝。
-	if attachmentTotal > 0 && len(localUsers) > 0 {
+	// 本地投递：用发件域 DKIM 私钥现签并写入可信 Authentication-Results。
+	if len(localUsers) > 0 {
+		domName := strings.ToLower(currentUser.Domain.Name)
+		if dom, err := h.stores.Domains.GetByName(domName); err != nil {
+			log.Printf("web: 本地提交查不到发件域 %q: %v", domName, err)
+		} else if stamped, err := outbound.SignAndStampLocalSubmission([]byte(rawMessage), fromAddr, dom, h.authServID); err != nil {
+			log.Printf("web: 本地提交签名/标记失败，按未认证处理: %v", err)
+		} else {
+			rawMessage = string(stamped)
+		}
+	}
+
+	messageBytes := db.MessageContentBytes(rawMessage, body, htmlBody)
+	copyBytes := messageBytes + attachmentTotal
+	ledger := newMailQuotaLedger()
+	defer ledger.reconcile(h.stores)
+	reserved, err := ledger.reserve(h.stores, userID, copyBytes)
+	if err != nil {
+		failKey(c, http.StatusInternalServerError, "quota_check_failed", "配额检查失败，请稍后重试")
+		return
+	}
+	if !reserved {
+		user, _ := h.stores.Users.GetByID(userID)
+		usedBytes, quotaBytes := currentUser.UsedBytes, currentUser.QuotaBytes
+		if user != nil {
+			usedBytes, quotaBytes = user.UsedBytes, user.QuotaBytes
+		}
+		failKey(c, http.StatusBadRequest, "quota_exceeded",
+			"邮件超出配额限制。已用 %s / 总配额 %s", formatBytes(usedBytes), formatBytes(quotaBytes))
+		return
+	}
+
+	// 每个本地收件人的副本都计费。任一收件人配额不足时退出并退款。
+	if len(localUsers) > 0 {
 		copies := make(map[uint]int, len(localUsers))
 		userByID := make(map[uint]*db.User, len(localUsers))
 		for _, user := range localUsers {
@@ -800,7 +825,7 @@ func (h *MailHandler) DoSend(c *gin.Context) {
 			}
 		}
 		for uid, count := range copies {
-			need := attachmentTotal * int64(count)
+			need := copyBytes * int64(count)
 			ok, err := ledger.reserve(h.stores, uid, need)
 			if err != nil {
 				failKey(c, http.StatusInternalServerError, "quota_check_failed", "配额检查失败，请稍后重试")
@@ -812,21 +837,9 @@ func (h *MailHandler) DoSend(c *gin.Context) {
 					recipient = user.Username + "@" + user.Domain.Name
 				}
 				failKey(c, http.StatusBadRequest, "recipient_quota_exceeded",
-					"收件人 %s 邮箱配额不足，无法投递附件", recipient)
+					"收件人 %s 邮箱配额不足，无法投递邮件", recipient)
 				return
 			}
-		}
-	}
-
-	// 本地投递：用发件域 DKIM 私钥现签并写入可信 Authentication-Results。
-	if len(localUsers) > 0 {
-		domName := strings.ToLower(currentUser.Domain.Name)
-		if dom, err := h.stores.Domains.GetByName(domName); err != nil {
-			log.Printf("web: 本地提交查不到发件域 %q: %v", domName, err)
-		} else if stamped, err := outbound.SignAndStampLocalSubmission([]byte(rawMessage), fromAddr, dom, h.authServID); err != nil {
-			log.Printf("web: 本地提交签名/标记失败，按未认证处理: %v", err)
-		} else {
-			rawMessage = string(stamped)
 		}
 	}
 
@@ -857,23 +870,26 @@ func (h *MailHandler) DoSend(c *gin.Context) {
 			folder = h.classifier.TargetFolder(rcptUser.ID, fromAddr, subject)
 		}
 		inboxMsg := &db.Message{
-			UserID:    rcptUser.ID,
-			MessageID: messageID,
-			Folder:    folder,
-			FromAddr:  fromAddr,
-			ToAddr:    to,
-			CcAddr:    cc,
-			Subject:   subject,
-			TextBody:  body,
-			HtmlBody:  htmlBody,
-			RawData:   rawMessage,
-			Date:      now,
-			IsRead:    false,
+			UserID:       rcptUser.ID,
+			MessageID:    messageID,
+			Folder:       folder,
+			FromAddr:     fromAddr,
+			VerifiedFrom: fromAddr,
+			ToAddr:       to,
+			CcAddr:       cc,
+			Subject:      subject,
+			TextBody:     body,
+			HtmlBody:     htmlBody,
+			RawData:      rawMessage,
+			SizeBytes:    messageBytes,
+			Date:         now,
+			IsRead:       false,
 		}
 		if createErr := h.stores.Mails.Create(inboxMsg); createErr != nil {
 			failKey(c, http.StatusInternalServerError, "deliver_failed", "投递邮件失败: %v", createErr)
 			return
 		}
+		ledger.addStored(rcptUser.ID, inboxMsg.SizeBytes)
 		if len(attachments) > 0 {
 			stored := h.saveMessageAttachments(inboxMsg.ID, attachments)
 			ledger.addStored(rcptUser.ID, stored)
@@ -892,16 +908,17 @@ func (h *MailHandler) DoSend(c *gin.Context) {
 				})
 			}
 			h.forwarder.Dispatch(rcptUser, forwarding.Message{
-				MessageID:   messageID,
-				FromAddr:    fromAddr,
-				ToAddr:      to,
-				CcAddr:      cc,
-				Subject:     subject,
-				TextBody:    body,
-				HtmlBody:    htmlBody,
-				Date:        now,
-				RawData:     []byte(rawMessage),
-				Attachments: fwdAttachments,
+				MessageID:    messageID,
+				FromAddr:     fromAddr,
+				ToAddr:       to,
+				CcAddr:       cc,
+				Subject:      subject,
+				TextBody:     body,
+				HtmlBody:     htmlBody,
+				Date:         now,
+				RawData:      []byte(rawMessage),
+				VerifiedFrom: fromAddr,
+				Attachments:  fwdAttachments,
 			})
 		}
 		if h.autoReplier != nil && !autoRepliedLocal[rcptUser.ID] {
@@ -927,6 +944,7 @@ func (h *MailHandler) DoSend(c *gin.Context) {
 		TextBody:  body,
 		HtmlBody:  htmlBody,
 		RawData:   rawMessage,
+		SizeBytes: messageBytes,
 		Date:      now,
 		IsRead:    true,
 	}
@@ -934,6 +952,7 @@ func (h *MailHandler) DoSend(c *gin.Context) {
 		failKey(c, http.StatusInternalServerError, "save_failed", "保存邮件失败: %v", createErr)
 		return
 	}
+	ledger.addStored(userID, msg.SizeBytes)
 
 	if len(attachments) > 0 {
 		stored := h.saveMessageAttachments(msg.ID, attachments)
@@ -1181,7 +1200,9 @@ func (h *MailHandler) Delete(c *gin.Context) {
 
 	if message.Folder == "Trash" {
 		seq := h.seqOfFolder(userID, message.Folder, message.ID)
-		h.purgeMessages(userID, []db.Message{*message})
+		if !h.purgeMessages(c, userID, []db.Message{*message}) {
+			return
+		}
 		if h.pusher != nil && userEmail != "" {
 			h.pusher.PushExpunged(userEmail, message.Folder, []uint32{seq})
 		}
@@ -1251,7 +1272,9 @@ func (h *MailHandler) Purge(c *gin.Context) {
 	}
 
 	seq := h.seqOfFolder(userID, message.Folder, message.ID)
-	h.purgeMessages(userID, []db.Message{*message})
+	if !h.purgeMessages(c, userID, []db.Message{*message}) {
+		return
+	}
 	if h.pusher != nil {
 		if email := userEmailOf(c); email != "" {
 			h.pusher.PushExpunged(email, message.Folder, []uint32{seq})
@@ -1279,7 +1302,9 @@ func (h *MailHandler) EmptyFolder(c *gin.Context) {
 	for i := len(messages) - 1; i >= 0; i-- {
 		seqs = append(seqs, uint32(i+1))
 	}
-	h.purgeMessages(userID, messages)
+	if !h.purgeMessages(c, userID, messages) {
+		return
+	}
 	if h.pusher != nil {
 		if email := userEmailOf(c); email != "" {
 			h.pusher.PushExpunged(email, name, seqs)

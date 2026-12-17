@@ -232,8 +232,10 @@ func TestDispatchLocalDeliversAndChargesQuota(t *testing.T) {
 	if err != nil {
 		t.Fatalf("load bob: %v", err)
 	}
-	if loadedBob.UsedBytes != 5 {
-		t.Fatalf("bob used_bytes = %d, want 5", loadedBob.UsedBytes)
+	message := messages[0]
+	wantMessageBytes := int64(len(message.RawData) + len(message.TextBody) + len(message.HtmlBody))
+	if message.SizeBytes != wantMessageBytes || loadedBob.UsedBytes != wantMessageBytes+5 {
+		t.Fatalf("size_bytes = %d, used_bytes = %d, want %d and %d", message.SizeBytes, loadedBob.UsedBytes, wantMessageBytes, wantMessageBytes+5)
 	}
 }
 
