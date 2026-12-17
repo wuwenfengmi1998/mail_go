@@ -704,6 +704,11 @@ export default {
     subtitle: '連絡先を管理します',
     books: { default: '連絡先', collected: '収集した連絡先' },
     collectedSubtitle: '送受信したメールの宛先・差出人を自動収集します',
+    photo: '写真',
+    uploadPhoto: '写真をアップロード',
+    changePhoto: '写真を変更',
+    removePhoto: '写真を削除',
+    photoHint: 'JPG / PNG / GIF / WebP に対応。256×256 に自動縮小します',
     add: '連絡先を追加',
     newTitle: '連絡先を追加',
     editTitle: '連絡先を編集',
@@ -751,6 +756,9 @@ export default {
     },
     errors: {
       fnRequired: '連絡先名を入力してください',
+      photoInvalid: '有効な画像ファイル（JPG / PNG / GIF / WebP）を選択してください',
+      photoTooLarge: '画像が大きすぎます。より小さい画像を選択してください',
+      photoReadFailed: '写真の処理に失敗しました。もう一度お試しください',
     },
   },
   calendar: {

@@ -87,7 +87,14 @@ function addressLines(contact: Contact): string[] {
 
         <div class="min-h-0 flex-1 overflow-y-auto px-5 py-5">
           <div class="flex items-center gap-4">
+            <img
+              v-if="contact.photo"
+              :src="contact.photo"
+              :alt="contact.fn"
+              class="h-14 w-14 shrink-0 rounded-full object-cover ring-1 ring-line"
+            />
             <span
+              v-else
               class="grid h-14 w-14 shrink-0 place-items-center rounded-full text-lg font-semibold"
               :style="avatarStyle(contact.fn || contact.uid)"
             >

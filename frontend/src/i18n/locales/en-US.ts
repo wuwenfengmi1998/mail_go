@@ -704,6 +704,11 @@ export default {
     subtitle: 'Manage your contacts',
     books: { default: 'Contacts', collected: 'Collected Addresses' },
     collectedSubtitle: 'Automatically collected addresses from sent and received mail',
+    photo: 'Photo',
+    uploadPhoto: 'Upload photo',
+    changePhoto: 'Change photo',
+    removePhoto: 'Remove photo',
+    photoHint: 'JPG / PNG / GIF / WebP supported; resized to 256×256 automatically',
     add: 'New contact',
     newTitle: 'New contact',
     editTitle: 'Edit contact',
@@ -751,6 +756,9 @@ export default {
     },
     errors: {
       fnRequired: 'Please enter a contact name',
+      photoInvalid: 'Please choose a valid image file (JPG / PNG / GIF / WebP)',
+      photoTooLarge: 'The image is too large; please choose a smaller one',
+      photoReadFailed: 'Failed to process the photo; please try again',
     },
   },
   calendar: {

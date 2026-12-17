@@ -127,6 +127,88 @@ func TestPIMContactsCRUDAndPreserveUnknownFields(t *testing.T) {
 	}
 }
 
+func TestPIMContactPhotoRoundTrip(t *testing.T) {
+	_, stores, user := newDAVTestServer(t)
+	svc := NewPIMService(stores)
+
+	// 1x1 PNG (valid base64)
+	photo := "data:image/png;base64,iVBORw0KGgoAAAANSUhEUgAAAAEAAAABCAYAAAAfFcSJAAAADUlEQVR42mNk+M9QDwADhgGAWjR9awAAAABJRU5ErkJggg=="
+	photoCopy := photo
+	created, err := svc.CreateContact(user.ID, ContactInput{FN: "Photo Person", Photo: &photoCopy})
+	if err != nil {
+		t.Fatalf("CreateContact with photo: %v", err)
+	}
+	if created.Photo != photo {
+		t.Fatalf("created photo mismatch")
+	}
+	got, err := svc.GetContact(user.ID, created.ID)
+	if err != nil || got.Photo != photo {
+		t.Fatalf("GetContact photo = %q err=%v", got.Photo, err)
+	}
+
+	// 存储的 vCard 不应把 data URI 的逗号转义，且长行需要折叠
+	coll, _ := svc.defaultCollection(user.ID, db.DavKindAddressBook)
+	resources, _ := stores.Dav.ListResources(coll.ID)
+	var raw string
+	for _, r := range resources {
+		raw = r.Data
+		if r.UID == created.UID {
+			break
+		}
+	}
+	if strings.Contains(raw, "base64\\,") {
+		t.Fatalf("data URI comma should not be escaped: %s", raw)
+	}
+	if !strings.Contains(raw, "\r\n ") {
+		t.Fatalf("long PHOTO line should be folded: %s", raw)
+	}
+	card, err := decodeVCardResource(&db.DavResource{Data: raw})
+	if err != nil {
+		t.Fatalf("decode stored vcard: %v", err)
+	}
+	if card["PHOTO"] == nil || card["PHOTO"][0].Value != photo {
+		t.Fatalf("stored PHOTO mismatch: %+v", card["PHOTO"])
+	}
+
+	// 不传 photo 字段更新时保留头像
+	updated, err := svc.UpdateContact(user.ID, created.ID, ContactInput{FN: "Photo Person 2"})
+	if err != nil || updated.Photo != photo {
+		t.Fatalf("photo should be preserved when omitted: %+v err=%v", updated, err)
+	}
+
+	// 传空字符串移除头像
+	empty := ""
+	removed, err := svc.UpdateContact(user.ID, created.ID, ContactInput{FN: "Photo Person 2", Photo: &empty})
+	if err != nil || removed.Photo != "" {
+		t.Fatalf("photo should be removed: %+v err=%v", removed, err)
+	}
+	rawCard, _ := stores.Dav.GetResource(coll.ID, created.UID+".vcf")
+	if strings.Contains(rawCard.Data, "PHOTO") {
+		t.Fatalf("PHOTO still in raw card: %s", rawCard.Data)
+	}
+
+	// 兼容读取 vCard 3.0 风格的 ENCODING=b PHOTO
+	legacyCard := "BEGIN:VCARD\r\nVERSION:3.0\r\nUID:legacy-photo\r\nFN:Legacy\r\nPHOTO;ENCODING=b;TYPE=PNG:iVBORw0KGgoAAAANSUhEUgAAAAEAAAABCAYAAAAfFcSJAAAADUlEQVR42mNk+M9QDwADhgGAWjR9awAAAABJRU5ErkJggg==\r\nEND:VCARD\r\n"
+	legacyRes, err := stores.Dav.PutResource(store.DavPutInput{
+		UserID: user.ID, Kind: db.DavKindAddressBook, Collection: coll.Name,
+		ResourceName: "legacy.vcf", UID: "legacy-photo", ETag: contentETag([]byte(legacyCard)),
+		ContentType: "text/vcard", Data: legacyCard,
+	})
+	if err != nil {
+		t.Fatal(err)
+	}
+	legacyDTO, err := svc.GetContact(user.ID, legacyRes.ID)
+	if err != nil || legacyDTO.Photo != photo {
+		t.Fatalf("legacy photo = %q err=%v", legacyDTO.Photo, err)
+	}
+
+	// 非法头像被拒绝
+	bad := "data:image/png;base64,!!!not-base64!!!"
+	if _, err := svc.CreateContact(user.ID, ContactInput{FN: "Bad", Photo: &bad}); err == nil {
+		t.Fatal("invalid photo should be rejected")
+	}
+}
+
 func TestPIMCollectedContactsSync(t *testing.T) {
 	_, stores, user := newDAVTestServer(t)
 	svc := NewPIMService(stores)

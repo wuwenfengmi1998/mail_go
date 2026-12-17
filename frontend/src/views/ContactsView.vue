@@ -393,7 +393,14 @@ function phoneSummary(contact: Contact): string {
                 </td>
                 <td class="py-3 pr-4">
                   <div class="flex items-center gap-2.5">
+                    <img
+                      v-if="item.photo"
+                      :src="item.photo"
+                      :alt="item.fn"
+                      class="h-8 w-8 shrink-0 rounded-full object-cover ring-1 ring-line"
+                    />
                     <span
+                      v-else
                       class="grid h-8 w-8 shrink-0 place-items-center rounded-full text-xs font-semibold"
                       :style="avatarStyle(item.fn || item.uid)"
                     >

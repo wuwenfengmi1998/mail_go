@@ -17,6 +17,7 @@ const emit = defineEmits<{
 const { t } = useI18n()
 const saving = ref(false)
 const error = ref('')
+const photoInput = ref<HTMLInputElement | null>(null)
 
 function emptyForm() {
   return {
@@ -36,6 +37,7 @@ function emptyForm() {
     country: '',
     emails: [] as ContactField[],
     phones: [] as ContactField[],
+    photo: '',
     etag: '',
   }
 }
@@ -71,8 +73,71 @@ function resetForm(contact: Contact | null) {
     phones: contact.phones?.length
       ? contact.phones.map((item) => ({ ...item }))
       : [{ type: 'mobile', value: '' }],
+    photo: contact.photo ?? '',
     etag: contact.etag ?? '',
   })
+}
+
+function pickPhoto() {
+  photoInput.value?.click()
+}
+
+function onPhotoSelected(event: Event) {
+  const input = event.target as HTMLInputElement
+  const file = input.files?.[0]
+  input.value = ''
+  if (!file) {
+    return
+  }
+  error.value = ''
+  if (!['image/png', 'image/jpeg', 'image/gif', 'image/webp'].includes(file.type)) {
+    error.value = t('contacts.errors.photoInvalid')
+    return
+  }
+  if (file.size > 10 * 1024 * 1024) {
+    error.value = t('contacts.errors.photoTooLarge')
+    return
+  }
+  const reader = new FileReader()
+  reader.onerror = () => {
+    error.value = t('contacts.errors.photoReadFailed')
+  }
+  reader.onload = () => {
+    const image = new Image()
+    image.onerror = () => {
+      error.value = t('contacts.errors.photoReadFailed')
+    }
+    image.onload = () => {
+      try {
+        const size = 256
+        const canvas = document.createElement('canvas')
+        canvas.width = size
+        canvas.height = size
+        const ctx = canvas.getContext('2d')
+        if (!ctx) {
+          error.value = t('contacts.errors.photoReadFailed')
+          return
+        }
+        // 居中裁剪为正方形并压缩为 JPEG
+        const scale = Math.max(size / image.width, size / image.height)
+        const width = image.width * scale
+        const height = image.height * scale
+        ctx.fillStyle = '#ffffff'
+        ctx.fillRect(0, 0, size, size)
+        ctx.drawImage(image, (size - width) / 2, (size - height) / 2, width, height)
+        const dataUrl = canvas.toDataURL('image/jpeg', 0.85)
+        if (dataUrl.length > 800 * 1024) {
+          error.value = t('contacts.errors.photoTooLarge')
+          return
+        }
+        form.photo = dataUrl
+      } catch {
+        error.value = t('contacts.errors.photoReadFailed')
+      }
+    }
+    image.src = String(reader.result ?? '')
+  }
+  reader.readAsDataURL(file)
 }
 
 watch(
@@ -137,6 +202,7 @@ async function submit() {
     birthday: form.birthday.trim(),
     url: form.url.trim(),
     note: form.note.trim(),
+    photo: form.photo,
   }
   if (props.contact) {
     payload.etag = form.etag
@@ -188,6 +254,48 @@ async function submit() {
           <p v-if="error" class="mb-4 rounded-lg bg-red-500/10 px-3 py-2 text-xs text-red-500 dark:text-red-400">
             {{ error }}
           </p>
+
+          <div class="mb-5 flex items-center gap-4">
+            <img
+              v-if="form.photo"
+              :src="form.photo"
+              alt=""
+              class="h-16 w-16 shrink-0 rounded-full object-cover ring-1 ring-line"
+            />
+            <span
+              v-else
+              class="grid h-16 w-16 shrink-0 place-items-center rounded-full bg-page text-lg font-semibold text-content-2"
+            >
+              {{ (form.fn || form.givenName || '?').slice(0, 1).toUpperCase() }}
+            </span>
+            <div class="min-w-0">
+              <div class="flex flex-wrap gap-2">
+                <button
+                  type="button"
+                  class="h-8 rounded-full border border-line px-3 text-xs text-content-2 transition-colors hover:border-primary hover:text-primary"
+                  @click="pickPhoto"
+                >
+                  {{ form.photo ? t('contacts.changePhoto') : t('contacts.uploadPhoto') }}
+                </button>
+                <button
+                  v-if="form.photo"
+                  type="button"
+                  class="h-8 rounded-full border border-line px-3 text-xs text-red-500 transition-colors hover:border-red-400 hover:bg-red-500/10"
+                  @click="form.photo = ''"
+                >
+                  {{ t('contacts.removePhoto') }}
+                </button>
+                <input
+                  ref="photoInput"
+                  type="file"
+                  accept="image/png,image/jpeg,image/gif,image/webp"
+                  class="hidden"
+                  @change="onPhotoSelected"
+                />
+              </div>
+              <p class="mt-1.5 text-xs text-content-3">{{ t('contacts.photoHint') }}</p>
+            </div>
+          </div>
 
           <div class="grid gap-4 sm:grid-cols-2">
             <div class="sm:col-span-2">

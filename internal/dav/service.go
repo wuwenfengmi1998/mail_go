@@ -3,6 +3,7 @@ package dav
 import (
 	"bytes"
 	"crypto/sha256"
+	"encoding/base64"
 	"encoding/hex"
 	"errors"
 	"fmt"
@@ -103,7 +104,9 @@ type ContactInput struct {
 	Birthday     string         `json:"birthday"`
 	URL          string         `json:"url"`
 	Note         string         `json:"note"`
-	ETag         string         `json:"etag,omitempty"`
+	// Photo 为 nil 表示不修改现有头像；指向空字符串表示移除头像。
+	Photo *string `json:"photo,omitempty"`
+	ETag  string  `json:"etag,omitempty"`
 }
 
 // ContactDTO 是返回给 WebUI 的联系人结构。
@@ -123,6 +126,7 @@ type ContactDTO struct {
 	Birthday     string         `json:"birthday"`
 	URL          string         `json:"url"`
 	Note         string         `json:"note"`
+	Photo        string         `json:"photo"`
 	UpdatedAt    time.Time      `json:"updated_at"`
 }
 
@@ -191,6 +195,7 @@ func contactFromCard(card vcard.Card) ContactDTO {
 		Birthday:     normalizeVCardDate(card.Value(vcard.FieldBirthday)),
 		URL:          card.Value(vcard.FieldURL),
 		Note:         card.Value(vcard.FieldNote),
+		Photo:        photoFromCard(card),
 		Emails:       []ContactField{},
 		Phones:       []ContactField{},
 	}
@@ -229,6 +234,113 @@ func contactFromCard(card vcard.Card) ContactDTO {
 		dto.FN = buildFallbackFN(dto)
 	}
 	return dto
+}
+
+func vcardPhotoMIME(params vcard.Params) string {
+	for _, key := range []string{"MEDIATYPE", "TYPE"} {
+		raw := strings.ToLower(strings.TrimSpace(params.Get(key)))
+		if raw == "" {
+			continue
+		}
+		if strings.HasPrefix(raw, "image/") {
+			switch raw {
+			case "image/jpeg", "image/jpg", "image/png", "image/gif", "image/webp":
+				if raw == "image/jpg" {
+					return "image/jpeg"
+				}
+				return raw
+			}
+			continue
+		}
+		switch raw {
+		case "jpeg", "jpg":
+			return "image/jpeg"
+		case "png":
+			return "image/png"
+		case "gif":
+			return "image/gif"
+		case "webp":
+			return "image/webp"
+		}
+	}
+	return ""
+}
+
+// photoFromCard 把 vCard PHOTO 属性规范化为可直接用于 <img src> 的值：
+// data:image/...;base64,... 或 https URL；无法识别时返回空串。
+func photoFromCard(card vcard.Card) string {
+	field := card.Get(vcard.FieldPhoto)
+	if field == nil {
+		return ""
+	}
+	value := strings.TrimSpace(field.Value)
+	if value == "" {
+		return ""
+	}
+	if strings.HasPrefix(value, "data:image/") || strings.HasPrefix(value, "https://") {
+		return value
+	}
+	// 兼容 vCard 3.0 的 PHOTO;ENCODING=b;TYPE=JPEG:<base64>
+	encoding := strings.ToLower(strings.TrimSpace(field.Params.Get("ENCODING")))
+	if encoding == "b" || encoding == "base64" {
+		mimeType := vcardPhotoMIME(field.Params)
+		if mimeType == "" {
+			return ""
+		}
+		cleaned := strings.Map(func(r rune) rune {
+			if r == ' ' || r == '\t' || r == '\r' || r == '\n' {
+				return -1
+			}
+			return r
+		}, value)
+		if cleaned == "" {
+			return ""
+		}
+		if _, err := base64.StdEncoding.DecodeString(cleaned); err != nil {
+			return ""
+		}
+		return "data:" + mimeType + ";base64," + cleaned
+	}
+	return ""
+}
+
+func validateContactPhoto(raw string) (string, error) {
+	p := strings.TrimSpace(raw)
+	if p == "" {
+		return "", nil
+	}
+	if strings.HasPrefix(p, "https://") {
+		if len(p) > 2048 {
+			return "", pimInvalid("头像地址过长")
+		}
+		return p, nil
+	}
+	if !strings.HasPrefix(p, "data:image/") {
+		return "", pimInvalid("头像图片格式无效")
+	}
+	marker := ";base64,"
+	idx := strings.Index(p, marker)
+	if idx < 0 {
+		return "", pimInvalid("头像图片格式无效")
+	}
+	mimeType := strings.ToLower(p[len("data:"):idx])
+	switch mimeType {
+	case "image/jpeg", "image/jpg", "image/png", "image/gif", "image/webp":
+	default:
+		return "", pimInvalid("头像图片格式无效")
+	}
+	encoded := p[idx+len(marker):]
+	if encoded == "" {
+		return "", pimInvalid("头像图片格式无效")
+	}
+	// 控制单张头像大小，避免超过 DAV 资源上限（2 MB）
+	if len(p) > 800*1024 {
+		return "", pimInvalid("头像图片过大（请压缩后重试）")
+	}
+	if _, err := base64.StdEncoding.DecodeString(encoded); err != nil {
+		return "", pimInvalid("头像图片格式无效")
+	}
+	return p, nil
 }
 
 func buildFallbackFN(contact ContactDTO) string {
@@ -287,6 +399,13 @@ func validateContactInput(in *ContactInput) error {
 	}
 	in.Emails = emails
 	in.Phones = phones
+	if in.Photo != nil {
+		photo, err := validateContactPhoto(*in.Photo)
+		if err != nil {
+			return err
+		}
+		*in.Photo = photo
+	}
 	if in.FN == "" && in.GivenName == "" && in.FamilyName == "" && in.Nickname == "" {
 		return pimInvalid("请填写联系人姓名")
 	}
@@ -367,6 +486,51 @@ func applyContactInput(card vcard.Card, in ContactInput) {
 	} else {
 		delete(card, vcard.FieldAddress)
 	}
+	if in.Photo != nil {
+		photo := strings.TrimSpace(*in.Photo)
+		if photo == "" {
+			delete(card, vcard.FieldPhoto)
+		} else {
+			card.Set(vcard.FieldPhoto, &vcard.Field{Value: photo, Params: vcard.Params{}})
+		}
+	}
+}
+
+// foldVCardLine 按 70 字节折叠物理行（续行以单个空格开头）。
+func foldVCardLine(line string, width int) string {
+	if len(line) <= width {
+		return line
+	}
+	var sb strings.Builder
+	for i := 0; i < len(line); i += width {
+		if i > 0 {
+			sb.WriteString("\r\n ")
+		}
+		end := i + width
+		if end > len(line) {
+			end = len(line)
+		}
+		sb.WriteString(line[i:end])
+	}
+	return sb.String()
+}
+
+// normalizeVCardPhotoLines 修正 go-vcard 对 data URI 逗号的错误转义，
+// 并按 RFC 6350 折叠过长的 PHOTO 行，提升外部客户端兼容性。
+func normalizeVCardPhotoLines(text string) string {
+	lines := strings.Split(text, "\r\n")
+	for i, line := range lines {
+		if !strings.HasPrefix(line, "PHOTO:") && !strings.HasPrefix(line, "PHOTO;") {
+			continue
+		}
+		line = strings.ReplaceAll(line, ";base64\\,", ";base64,")
+		if strings.Contains(line, ";base64,") {
+			lines[i] = foldVCardLine(line, 70)
+		} else {
+			lines[i] = line
+		}
+	}
+	return strings.Join(lines, "\r\n")
 }
 
 func encodeVCardString(card vcard.Card) (string, error) {
@@ -374,7 +538,7 @@ func encodeVCardString(card vcard.Card) (string, error) {
 	if err := vcard.NewEncoder(&buf).Encode(card); err != nil {
 		return "", err
 	}
-	return buf.String(), nil
+	return normalizeVCardPhotoLines(buf.String()), nil
 }
 
 func decodeVCardResource(res *db.DavResource) (vcard.Card, error) {

@@ -704,6 +704,11 @@ export default {
     subtitle: '管理联系人信息',
     books: { default: '通讯录', collected: '集合通讯录' },
     collectedSubtitle: '自动收录曾经发送和接收过邮件的联系人地址',
+    photo: '头像',
+    uploadPhoto: '上传头像',
+    changePhoto: '更换头像',
+    removePhoto: '移除头像',
+    photoHint: '支持 JPG / PNG / GIF / WebP，将自动压缩为 256×256',
     add: '新建联系人',
     newTitle: '新建联系人',
     editTitle: '编辑联系人',
@@ -751,6 +756,9 @@ export default {
     },
     errors: {
       fnRequired: '请填写联系人姓名',
+      photoInvalid: '请选择有效的图片文件（JPG / PNG / GIF / WebP）',
+      photoTooLarge: '图片过大，请选择较小的图片',
+      photoReadFailed: '头像处理失败，请重试',
     },
   },
   calendar: {

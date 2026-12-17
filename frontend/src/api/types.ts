@@ -183,6 +183,7 @@ export interface Contact {
   birthday: string
   url: string
   note: string
+  photo: string
   updated_at: string
 }
 
@@ -199,6 +200,7 @@ export interface ContactInput {
   birthday: string
   url: string
   note: string
+  photo?: string
   etag?: string
 }
 
