@@ -1,5 +1,20 @@
-import { request } from './http'
+import { request, requestBlob } from './http'
 import type { Contact, ContactBook, ContactInput, Paginated } from './types'
+
+export interface ContactImportResult {
+  total: number
+  imported: number
+  merged: number
+  skipped: number
+  failed: number
+  errors: string[]
+}
+
+export interface ContactDedupeResult {
+  groups: number
+  removed: number
+  remaining: number
+}
 
 export function getContacts(
   page = 1,
@@ -47,4 +62,23 @@ export function batchDeleteContacts(ids: number[]): Promise<{ deleted: number }>
     method: 'POST',
     body: JSON.stringify({ ids }),
   })
+}
+
+export function importContacts(file: File, book: ContactBook = 'default'): Promise<ContactImportResult> {
+  const params = new URLSearchParams({ book })
+  const form = new FormData()
+  form.append('file', file, file.name)
+  return request<ContactImportResult>(`/contacts/import?${params.toString()}`, {
+    method: 'POST',
+    body: form,
+  })
+}
+
+export function exportContacts(format: 'vcard' | 'csv', book: ContactBook = 'default'): Promise<Blob> {
+  const params = new URLSearchParams({ book, format })
+  return requestBlob(`/contacts/export?${params.toString()}`)
+}
+
+export function dedupeContacts(): Promise<ContactDedupeResult> {
+  return request<ContactDedupeResult>('/contacts/dedupe', { method: 'POST' })
 }

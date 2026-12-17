@@ -249,6 +249,9 @@ func (ws *WebServer) registerRoutes() {
 		// 通讯录 / 日历事件 / 待办事项（与 CalDAV / CardDAV 共用数据）
 		authed.GET("/contacts", pimHandler.ListContacts)
 		authed.POST("/contacts", pimHandler.CreateContact)
+		authed.GET("/contacts/export", pimHandler.ExportContacts)
+		authed.POST("/contacts/import", pimHandler.ImportContacts)
+		authed.POST("/contacts/dedupe", pimHandler.DeduplicateContacts)
 		authed.POST("/contacts/batch-delete", pimHandler.BatchDeleteContacts)
 		authed.GET("/contacts/:id", pimHandler.GetContact)
 		authed.PUT("/contacts/:id", pimHandler.UpdateContact)

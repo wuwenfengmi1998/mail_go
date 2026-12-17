@@ -702,6 +702,9 @@ func (s *PIMService) CreateContact(userID uint, in ContactInput) (*ContactDTO, e
 	if err := validateContactInput(&in); err != nil {
 		return nil, err
 	}
+	if err := s.checkDuplicateContact(userID, in, 0); err != nil {
+		return nil, err
+	}
 	if _, err := s.defaultCollection(userID, db.DavKindAddressBook); err != nil {
 		return nil, err
 	}
@@ -742,6 +745,9 @@ func (s *PIMService) CreateContact(userID uint, in ContactInput) (*ContactDTO, e
 // UpdateContact 更新联系人（保留未知字段）。
 func (s *PIMService) UpdateContact(userID, id uint, in ContactInput) (*ContactDTO, error) {
 	if err := validateContactInput(&in); err != nil {
+		return nil, err
+	}
+	if err := s.checkDuplicateContact(userID, in, id); err != nil {
 		return nil, err
 	}
 	res, coll, err := s.stores.Dav.GetResourceByID(userID, db.DavKindAddressBook, id)

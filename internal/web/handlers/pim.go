@@ -2,6 +2,7 @@ package handlers
 
 import (
 	"errors"
+	"io"
 	"log"
 	"net/http"
 	"strings"
@@ -25,7 +26,10 @@ func NewPIMHandler(stores *store.Stores) *PIMHandler {
 
 func (h *PIMHandler) fail(c *gin.Context, err error) {
 	var verr *dav.PIMValidationError
+	var conflict *dav.ContactConflictError
 	switch {
+	case errors.As(err, &conflict):
+		failKey(c, http.StatusConflict, "contact_duplicate", conflict.Key, conflict.Args...)
 	case errors.As(err, &verr):
 		failKey(c, http.StatusBadRequest, "invalid_pim_input", verr.Key, verr.Args...)
 	case errors.Is(err, store.ErrDavNotFound):
@@ -374,4 +378,96 @@ func (h *PIMHandler) DeleteTodo(c *gin.Context) {
 		return
 	}
 	noContent(c)
+}
+
+func (h *PIMHandler) ExportContacts(c *gin.Context) {
+	userID := c.GetUint("userID")
+	book, valid := parseBookQuery(c)
+	if !valid {
+		return
+	}
+	format := strings.ToLower(strings.TrimSpace(c.DefaultQuery("format", "vcard")))
+	var (
+		data        []byte
+		contentType string
+		filename    string
+		err         error
+	)
+	switch format {
+	case "", "vcard", "vcf":
+		data, err = h.svc.ExportContactsVCard(userID, book)
+		contentType = "text/vcard; charset=utf-8"
+		filename = "contacts.vcf"
+	case "csv":
+		data, err = h.svc.ExportContactsCSV(userID, book)
+		contentType = "text/csv; charset=utf-8"
+		filename = "contacts.csv"
+	default:
+		failKey(c, http.StatusBadRequest, "invalid_request", "不支持的导出格式")
+		return
+	}
+	if err != nil {
+		h.fail(c, err)
+		return
+	}
+	c.Header("Content-Disposition", `attachment; filename="`+filename+`"`)
+	c.Data(http.StatusOK, contentType, data)
+}
+
+func (h *PIMHandler) ImportContacts(c *gin.Context) {
+	if rejectCollectedWrite(c) {
+		return
+	}
+	userID := c.GetUint("userID")
+	fileHeader, err := c.FormFile("file")
+	if err != nil {
+		failKey(c, http.StatusBadRequest, "invalid_request", "请选择要导入的文件")
+		return
+	}
+	if fileHeader.Size > 10*1024*1024 {
+		failKey(c, http.StatusBadRequest, "import_too_large", "导入文件过大（最大 10 MB）")
+		return
+	}
+	file, err := fileHeader.Open()
+	if err != nil {
+		failKey(c, http.StatusBadRequest, "invalid_request", "无法读取上传文件")
+		return
+	}
+	defer file.Close()
+	data, err := io.ReadAll(io.LimitReader(file, 10*1024*1024+1))
+	if err != nil {
+		failKey(c, http.StatusBadRequest, "invalid_request", "读取上传文件失败")
+		return
+	}
+	if len(data) > 10*1024*1024 {
+		failKey(c, http.StatusBadRequest, "import_too_large", "导入文件过大（最大 10 MB）")
+		return
+	}
+	format := ""
+	lowerName := strings.ToLower(fileHeader.Filename)
+	switch {
+	case strings.HasSuffix(lowerName, ".csv"):
+		format = "csv"
+	case strings.HasSuffix(lowerName, ".vcf"), strings.HasSuffix(lowerName, ".vcard"):
+		format = "vcard"
+	}
+	result, err := h.svc.ImportContacts(userID, data, format)
+	if err != nil {
+		h.fail(c, err)
+		return
+	}
+	ok(c, result)
+}
+
+func (h *PIMHandler) DeduplicateContacts(c *gin.Context) {
+	if rejectCollectedWrite(c) {
+		return
+	}
+	userID := c.GetUint("userID")
+	result, err := h.svc.DeduplicateContacts(userID)
+	if err != nil {
+		h.fail(c, err)
+		return
+	}
+	ok(c, result)
 }

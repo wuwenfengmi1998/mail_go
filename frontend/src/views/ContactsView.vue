@@ -3,9 +3,13 @@ import { computed, onMounted, onUnmounted, ref, watch, watchEffect } from 'vue'
 import { useI18n } from 'vue-i18n'
 import {
   batchDeleteContacts,
+  dedupeContacts,
   deleteContact,
+  exportContacts,
   getContact,
   getContacts,
+  importContacts,
+  type ContactImportResult,
 } from '@/api/contacts'
 import type { Contact, ContactBook } from '@/api/types'
 import ConfirmDialog from '@/components/common/ConfirmDialog.vue'
@@ -16,6 +20,7 @@ import ContactDetailDialog from '@/components/contacts/ContactDetailDialog.vue'
 import ContactFormDialog from '@/components/contacts/ContactFormDialog.vue'
 import UserAvatar from '@/components/common/UserAvatar.vue'
 import MailLayout from '@/components/layout/MailLayout.vue'
+import { saveBlob } from '@/utils/download'
 import { avatarStyle } from '@/utils/format'
 
 const PAGE_SIZE = 20
@@ -48,6 +53,16 @@ const deleteError = ref('')
 const batchConfirmOpen = ref(false)
 const batchBusy = ref(false)
 const batchError = ref('')
+
+const importInput = ref<HTMLInputElement | null>(null)
+const importBusy = ref(false)
+const importResult = ref<ContactImportResult | null>(null)
+const importResultOpen = ref(false)
+const exportMenuOpen = ref(false)
+const exportBusy = ref(false)
+const dedupeConfirmOpen = ref(false)
+const dedupeBusy = ref(false)
+const dedupeError = ref('')
 
 let loadSeq = 0
 let searchTimer: ReturnType<typeof setTimeout> | undefined
@@ -264,6 +279,68 @@ function phoneSummary(contact: Contact): string {
 function primaryEmail(contact: Contact): string {
   return contact.emails.find((item) => item.value.trim())?.value.trim() ?? ''
 }
+
+function pickImportFile() {
+  importInput.value?.click()
+}
+
+async function onImportFileSelected(event: Event) {
+  const input = event.target as HTMLInputElement
+  const file = input.files?.[0]
+  input.value = ''
+  if (!file) {
+    return
+  }
+  importBusy.value = true
+  error.value = ''
+  try {
+    const result = await importContacts(file, book.value)
+    importResult.value = result
+    importResultOpen.value = true
+    await load()
+  } catch (err) {
+    error.value = err instanceof Error ? err.message : t('contacts.importFailed')
+  } finally {
+    importBusy.value = false
+  }
+}
+
+async function doExport(format: 'vcard' | 'csv') {
+  exportMenuOpen.value = false
+  exportBusy.value = true
+  error.value = ''
+  try {
+    const blob = await exportContacts(format, book.value)
+    saveBlob(blob, format === 'csv' ? 'contacts.csv' : 'contacts.vcf')
+  } catch (err) {
+    error.value = err instanceof Error ? err.message : t('contacts.exportFailed')
+  } finally {
+    exportBusy.value = false
+  }
+}
+
+function openDedupeConfirm() {
+  dedupeError.value = ''
+  dedupeConfirmOpen.value = true
+}
+
+async function confirmDedupe() {
+  dedupeBusy.value = true
+  dedupeError.value = ''
+  try {
+    const result = await dedupeContacts()
+    dedupeConfirmOpen.value = false
+    notice.value =
+      result.groups > 0
+        ? t('contacts.dedupeDone', { groups: result.groups, removed: result.removed })
+        : t('contacts.dedupeNone')
+    await load()
+  } catch (err) {
+    dedupeError.value = err instanceof Error ? err.message : t('contacts.dedupeFailed')
+  } finally {
+    dedupeBusy.value = false
+  }
+}
 </script>
 
 <template>
@@ -341,6 +418,60 @@ function primaryEmail(contact: Contact): string {
         >
           {{ t('contacts.batchDelete') }} ({{ selectedCount }})
         </button>
+        <template v-if="!isCollected">
+          <button
+            type="button"
+            :disabled="importBusy"
+            class="h-9 rounded-full border border-line px-4 text-sm text-content-2 transition-colors hover:border-primary hover:text-primary disabled:opacity-60"
+            @click="pickImportFile"
+          >
+            {{ importBusy ? t('contacts.importing') : t('contacts.import') }}
+          </button>
+          <input
+            ref="importInput"
+            type="file"
+            accept=".vcf,.vcard,.csv"
+            class="hidden"
+            @change="onImportFileSelected"
+          />
+          <button
+            type="button"
+            class="h-9 rounded-full border border-line px-4 text-sm text-content-2 transition-colors hover:border-primary hover:text-primary"
+            @click="openDedupeConfirm"
+          >
+            {{ t('contacts.dedupe') }}
+          </button>
+        </template>
+        <div class="relative">
+          <button
+            type="button"
+            :disabled="exportBusy"
+            class="h-9 rounded-full border border-line px-4 text-sm text-content-2 transition-colors hover:border-primary hover:text-primary disabled:opacity-60"
+            :aria-expanded="exportMenuOpen"
+            @click="exportMenuOpen = !exportMenuOpen"
+          >
+            {{ exportBusy ? t('contacts.exporting') : t('contacts.export') }} ▾
+          </button>
+          <template v-if="exportMenuOpen">
+            <div class="fixed inset-0 z-10" @click="exportMenuOpen = false" />
+            <div class="absolute right-0 top-full z-20 mt-1 w-44 overflow-hidden rounded-xl border border-line bg-surface p-1 shadow-lg">
+              <button
+                type="button"
+                class="flex w-full items-center rounded-lg px-3 py-2 text-left text-sm text-content-2 transition-colors hover:bg-page hover:text-primary"
+                @click="doExport('vcard')"
+              >
+                {{ t('contacts.exportVCard') }}
+              </button>
+              <button
+                type="button"
+                class="flex w-full items-center rounded-lg px-3 py-2 text-left text-sm text-content-2 transition-colors hover:bg-page hover:text-primary"
+                @click="doExport('csv')"
+              >
+                {{ t('contacts.exportCsv') }}
+              </button>
+            </div>
+          </template>
+        </div>
       </div>
 
       <p v-if="error" class="mt-4 rounded-lg bg-red-500/10 px-3 py-2 text-xs text-red-500 dark:text-red-400">
@@ -491,5 +622,63 @@ function primaryEmail(contact: Contact): string {
       @confirm="confirmBatchDelete"
       @cancel="batchConfirmOpen = false"
     />
+
+    <ConfirmDialog
+      :open="dedupeConfirmOpen"
+      :title="t('contacts.dedupe')"
+      :message="t('contacts.dedupeConfirm')"
+      :busy="dedupeBusy"
+      :error="dedupeError"
+      :danger="false"
+      @confirm="confirmDedupe"
+      @cancel="dedupeConfirmOpen = false"
+    />
+
+    <Teleport to="body">
+      <div
+        v-if="importResultOpen && importResult"
+        class="fixed inset-0 z-[70] flex items-center justify-center bg-black/60 p-4"
+        @click.self="importResultOpen = false"
+      >
+        <div
+          role="dialog"
+          aria-modal="true"
+          :aria-label="t('contacts.importResultTitle')"
+          class="flex max-h-[80vh] w-full max-w-md flex-col overflow-hidden rounded-2xl bg-surface shadow-xl"
+        >
+          <div class="border-b border-line px-5 py-4">
+            <h2 class="text-base font-semibold">{{ t('contacts.importResultTitle') }}</h2>
+          </div>
+          <div class="min-h-0 flex-1 overflow-y-auto px-5 py-4">
+            <p class="text-sm text-content-2">
+              {{
+                t('contacts.importSummary', {
+                  total: importResult.total,
+                  imported: importResult.imported,
+                  merged: importResult.merged,
+                  skipped: importResult.skipped,
+                  failed: importResult.failed,
+                })
+              }}
+            </p>
+            <ul
+              v-if="importResult.errors.length"
+              class="mt-3 max-h-48 space-y-1 overflow-y-auto rounded-lg bg-red-500/10 p-3 text-xs text-red-500 dark:text-red-400"
+            >
+              <li v-for="(item, index) in importResult.errors" :key="index">{{ item }}</li>
+            </ul>
+          </div>
+          <div class="flex justify-end border-t border-line px-5 py-3">
+            <button
+              type="button"
+              class="h-9 rounded-full bg-primary px-5 text-sm font-medium text-on-primary transition-colors hover:bg-primary-hover"
+              @click="importResultOpen = false"
+            >
+              {{ t('common.close') }}
+            </button>
+          </div>
+        </div>
+      </div>
+    </Teleport>
   </MailLayout>
 </template>

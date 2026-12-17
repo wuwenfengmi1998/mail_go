@@ -1,8 +1,10 @@
 package web
 
 import (
+	"bytes"
 	"encoding/json"
 	"io"
+	"mime/multipart"
 	"net/http"
 	"net/http/httptest"
 	"strconv"
@@ -286,6 +288,86 @@ func TestPIMAPIContactsEventsTodos(t *testing.T) {
 	resp.Body.Close()
 	if len(allTodos.Items) != 1 {
 		t.Fatalf("include_completed should include todo: %+v", allTodos.Items)
+	}
+}
+
+func TestPIMContactImportExportDedupeAPI(t *testing.T) {
+	ws, _ := newTestWebServer(t, "0123456789abcdef0123456789abcdef")
+	srv := httptest.NewServer(ws.Handler())
+	defer srv.Close()
+	client := loginClient(t, srv, "alice@example.com", "test-password-123")
+
+	// 导入 vCard（两张卡片，其中一张与后续手动创建重复场景）
+	vcardData := "BEGIN:VCARD\r\nVERSION:4.0\r\nFN:Import One\r\nEMAIL:import1@example.net\r\nTEL:13800001111\r\nEND:VCARD\r\n" +
+		"BEGIN:VCARD\r\nVERSION:4.0\r\nFN:Import Two\r\nEMAIL:import2@example.net\r\nEND:VCARD\r\n"
+	var body bytes.Buffer
+	writer := multipart.NewWriter(&body)
+	part, err := writer.CreateFormFile("file", "contacts.vcf")
+	if err != nil {
+		t.Fatal(err)
+	}
+	if _, err := part.Write([]byte(vcardData)); err != nil {
+		t.Fatal(err)
+	}
+	if err := writer.Close(); err != nil {
+		t.Fatal(err)
+	}
+	req, _ := http.NewRequest(http.MethodPost, srv.URL+"/api/contacts/import", &body)
+	req.Header.Set("Content-Type", writer.FormDataContentType())
+	// loginClient's cookie jar applies to new request only if using client.Do
+	resp, err := client.Do(req)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if resp.StatusCode != http.StatusOK {
+		data, _ := io.ReadAll(resp.Body)
+		t.Fatalf("import status=%d body=%s", resp.StatusCode, data)
+	}
+	importResult := decodeJSONBody[struct {
+		Total    int `json:"total"`
+		Imported int `json:"imported"`
+		Failed   int `json:"failed"`
+	}](t, resp.Body)
+	resp.Body.Close()
+	if importResult.Total != 2 || importResult.Imported != 2 || importResult.Failed != 0 {
+		t.Fatalf("import result = %+v", importResult)
+	}
+
+	// 重复创建相同邮箱返回 409
+	resp = apiRequest(t, client, http.MethodPost, srv.URL+"/api/contacts",
+		strings.NewReader(`{"fn":"Duplicate","emails":[{"type":"work","value":"IMPORT1@example.net"}]}`),
+		"application/json")
+	dupBody, _ := io.ReadAll(resp.Body)
+	resp.Body.Close()
+	if resp.StatusCode != http.StatusConflict || !strings.Contains(string(dupBody), "contact_duplicate") {
+		t.Fatalf("duplicate create status=%d body=%s", resp.StatusCode, dupBody)
+	}
+
+	// 导出 vCard / CSV
+	resp = apiRequest(t, client, http.MethodGet, srv.URL+"/api/contacts/export?format=vcard", nil, "")
+	exportVCard, _ := io.ReadAll(resp.Body)
+	vcardDisposition := resp.Header.Get("Content-Disposition")
+	resp.Body.Close()
+	if resp.StatusCode != http.StatusOK || !strings.Contains(string(exportVCard), "FN:Import One") || !strings.Contains(vcardDisposition, "contacts.vcf") {
+		t.Fatalf("export vcard status=%d disp=%q body=%s", resp.StatusCode, vcardDisposition, exportVCard)
+	}
+	resp = apiRequest(t, client, http.MethodGet, srv.URL+"/api/contacts/export?format=csv", nil, "")
+	exportCSV, _ := io.ReadAll(resp.Body)
+	resp.Body.Close()
+	if resp.StatusCode != http.StatusOK || !strings.HasPrefix(string(exportCSV), "\xef\xbb\xbf") || !strings.Contains(string(exportCSV), "import2@example.net") {
+		t.Fatalf("export csv status=%d body=%s", resp.StatusCode, exportCSV)
+	}
+
+	// 去重接口
+	resp = apiRequest(t, client, http.MethodPost, srv.URL+"/api/contacts/dedupe", nil, "")
+	dedupeResult := decodeJSONBody[struct {
+		Groups    int `json:"groups"`
+		Removed   int `json:"removed"`
+		Remaining int `json:"remaining"`
+	}](t, resp.Body)
+	resp.Body.Close()
+	if resp.StatusCode != http.StatusOK || dedupeResult.Groups != 0 || dedupeResult.Remaining != 2 {
+		t.Fatalf("dedupe status=%d result=%+v", resp.StatusCode, dedupeResult)
 	}
 }
 
