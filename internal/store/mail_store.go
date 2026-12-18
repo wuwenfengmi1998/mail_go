@@ -26,6 +26,18 @@ type MailStore interface {
 	Create(msg *db.Message) error
 	// CreateWithQuota charges and inserts all messages in one transaction.
 	CreateWithQuota(messages ...*db.Message) error
+	// FindSentDuplicate 查找 Sent 中与给定邮件重复的副本（先去重键，后兼容
+	// 历史 NULL 键行）。不存在时返回 ErrRecordNotFound。
+	FindSentDuplicate(userID uint, messageID, fromAddr, toAddr, ccAddr string) (*db.Message, error)
+	// CreateSentIfAbsent 在调用方已预扣配额的前提下插入 Sent 副本；
+	// 若相同去重键/历史等价副本已存在，返回已有记录且 created=false。
+	CreateSentIfAbsent(msg *db.Message) (saved *db.Message, created bool, err error)
+	// CreateSentWithQuotaIfAbsent 在一个事务内完成 Sent 查重、配额预扣与
+	// 插入；重复时不扣配额并返回已有记录。
+	CreateSentWithQuotaIfAbsent(msg *db.Message) (saved *db.Message, created bool, err error)
+	// ReplaceSentCopyContent 用服务器签名版本更新已存在的 Sent 副本内容
+	// （并发 APPEND 先落库时使用），保留其去重键与客户端标志。
+	ReplaceSentCopyContent(id uint, msg *db.Message) error
 	GetByID(id uint) (*db.Message, error)
 	// FindByMessageID 在当前用户邮箱内按 Message-ID 查找原邮件（回复来源），
 	// 优先非 Trash/Junk 副本。
@@ -124,6 +136,201 @@ func (s *mailStoreGorm) CreateWithQuota(messages ...*db.Message) error {
 	})
 }
 
+// FindSentDuplicate 查找 Sent 中与给定邮件重复的副本。
+// 先按去重键精确查询（新写入的副本），再按 Message-ID 候选兼容历史
+// 未填充去重键的重复行；只匹配 folder='Sent'，已移出 Sent 的邮件不参与。
+func (s *mailStoreGorm) FindSentDuplicate(userID uint, messageID, fromAddr, toAddr, ccAddr string) (*db.Message, error) {
+	candidate := &db.Message{
+		UserID:    userID,
+		MessageID: messageID,
+		FromAddr:  fromAddr,
+		ToAddr:    toAddr,
+		CcAddr:    ccAddr,
+	}
+	return findSentDuplicateWithDB(s.db, candidate)
+}
+
+func findSentDuplicateWithDB(database *gorm.DB, candidate *db.Message) (*db.Message, error) {
+	key := mailutil.SentDedupeKey(candidate.UserID, candidate.MessageID, candidate.FromAddr, candidate.ToAddr, candidate.CcAddr)
+	if key == "" {
+		return nil, ErrRecordNotFound
+	}
+	var dup db.Message
+	err := database.
+		Where("sent_dedupe_key = ? AND folder = ?", key, "Sent").
+		First(&dup).Error
+	if err == nil {
+		return &dup, nil
+	}
+	if !errors.Is(err, gorm.ErrRecordNotFound) {
+		return nil, err
+	}
+
+	variants := messageIDVariants(candidate.MessageID)
+	if len(variants) == 0 {
+		return nil, ErrRecordNotFound
+	}
+	var legacy []db.Message
+	if err := database.
+		Where("user_id = ? AND folder = ? AND sent_dedupe_key IS NULL AND message_id IN ?", candidate.UserID, "Sent", variants).
+		Order("id ASC").
+		Find(&legacy).Error; err != nil {
+		return nil, err
+	}
+	for i := range legacy {
+		if mailutil.SentDedupeKey(legacy[i].UserID, legacy[i].MessageID, legacy[i].FromAddr, legacy[i].ToAddr, legacy[i].CcAddr) == key {
+			return &legacy[i], nil
+		}
+	}
+	return nil, ErrRecordNotFound
+}
+
+// CreateSentIfAbsent 在配额已由调用方预扣的前提下插入 Sent 副本。
+func (s *mailStoreGorm) CreateSentIfAbsent(msg *db.Message) (*db.Message, bool, error) {
+	if msg == nil {
+		return nil, false, errors.New("nil message")
+	}
+	key := mailutil.SentDedupeKey(msg.UserID, msg.MessageID, msg.FromAddr, msg.ToAddr, msg.CcAddr)
+	if key == "" {
+		if err := s.Create(msg); err != nil {
+			return nil, false, err
+		}
+		return msg, true, nil
+	}
+	existing, err := findSentDuplicateWithDB(s.db, msg)
+	if err == nil {
+		return existing, false, nil
+	}
+	if !errors.Is(err, ErrRecordNotFound) {
+		return nil, false, err
+	}
+	msg.SentDedupeKey = &key
+	if err := s.Create(msg); err != nil {
+		// 并发插入时唯一索引可能拦截；若同键记录已存在则按重复处理。
+		var dup db.Message
+		if findErr := s.db.Where("sent_dedupe_key = ? AND folder = ?", key, "Sent").First(&dup).Error; findErr == nil {
+			return &dup, false, nil
+		}
+		return nil, false, err
+	}
+	return msg, true, nil
+}
+
+// CreateSentWithQuotaIfAbsent 在一个事务内完成 Sent 查重、配额预扣与插入。
+// 唯一约束冲突会回滚预扣，再在事务外查回已有记录，保证并发只扣一次配额。
+func (s *mailStoreGorm) CreateSentWithQuotaIfAbsent(msg *db.Message) (*db.Message, bool, error) {
+	if msg == nil {
+		return nil, false, errors.New("nil message")
+	}
+	key := mailutil.SentDedupeKey(msg.UserID, msg.MessageID, msg.FromAddr, msg.ToAddr, msg.CcAddr)
+	if key == "" {
+		if err := s.CreateWithQuota(msg); err != nil {
+			return nil, false, err
+		}
+		return msg, true, nil
+	}
+	msg.SentDedupeKey = &key
+
+	var existing *db.Message
+	created := false
+	err := s.db.Transaction(func(tx *gorm.DB) error {
+		dup, findErr := findSentDuplicateWithDB(tx, msg)
+		if findErr == nil {
+			existing = dup
+			return nil
+		}
+		if !errors.Is(findErr, ErrRecordNotFound) {
+			return findErr
+		}
+		msg.SizeBytes = db.MessageContentBytes(msg.RawData, msg.TextBody, msg.HtmlBody)
+		if msg.SizeBytes > 0 {
+			reserved, reserveErr := newUserStore(tx).TryReserveQuota(msg.UserID, msg.SizeBytes)
+			if reserveErr != nil {
+				return reserveErr
+			}
+			if !reserved {
+				return ErrMailOverQuota
+			}
+		}
+		if err := newMailStore(tx).Create(msg); err != nil {
+			return err
+		}
+		created = true
+		return nil
+	})
+	if err != nil {
+		if !created {
+			// 事务已回滚（含配额预扣）；若冲突来自并发插入，查回已存在副本。
+			if dup, findErr := findSentDuplicateWithDB(s.db, msg); findErr == nil {
+				return dup, false, nil
+			}
+		}
+		return nil, false, err
+	}
+	if existing != nil {
+		return existing, false, nil
+	}
+	return msg, true, nil
+}
+
+// ReplaceSentCopyContent 用服务器签名版本更新已存在的 Sent 副本内容。
+func (s *mailStoreGorm) ReplaceSentCopyContent(id uint, msg *db.Message) error {
+	if msg == nil {
+		return errors.New("nil message")
+	}
+	msg.Date = msg.Date.UTC()
+	res := s.db.Model(&db.Message{}).
+		Where("id = ? AND user_id = ? AND folder = ?", id, msg.UserID, "Sent").
+		Updates(map[string]interface{}{
+			"message_id":    msg.MessageID,
+			"from_addr":     msg.FromAddr,
+			"to_addr":       msg.ToAddr,
+			"cc_addr":       msg.CcAddr,
+			"subject":       msg.Subject,
+			"text_body":     msg.TextBody,
+			"html_body":     msg.HtmlBody,
+			"raw_data":      msg.RawData,
+			"size_bytes":    db.MessageContentBytes(msg.RawData, msg.TextBody, msg.HtmlBody),
+			"auth_spf":      msg.AuthSPF,
+			"auth_dkim":     msg.AuthDKIM,
+			"auth_dmarc":    msg.AuthDMARC,
+			"auth_detail":   msg.AuthDetail,
+			"verified_from": msg.VerifiedFrom,
+			"is_read":       msg.IsRead,
+			"date":          msg.Date,
+		})
+	if res.Error != nil {
+		return res.Error
+	}
+	if res.RowsAffected == 0 {
+		return ErrRecordNotFound
+	}
+	return nil
+}
+
+// messageIDVariants 生成兼容历史数据的 Message-ID 查询候选（规范化形式、
+// 去尖括号形式以及原始值）。
+func messageIDVariants(messageIDs ...string) []string {
+	variants := make([]string, 0, len(messageIDs)*3)
+	seen := make(map[string]bool)
+	add := func(value string) {
+		value = strings.TrimSpace(value)
+		if value == "" || seen[value] {
+			return
+		}
+		seen[value] = true
+		variants = append(variants, value)
+	}
+	for _, messageID := range messageIDs {
+		raw := strings.TrimSpace(messageID)
+		normalized := mailutil.NormalizeMessageID(raw)
+		add(normalized)
+		add(strings.Trim(normalized, "<>"))
+		add(raw)
+	}
+	return variants
+}
+
 // GetByID retrieves a message by primary key.
 func (s *mailStoreGorm) GetByID(id uint) (*db.Message, error) {
 	var msg db.Message
@@ -154,23 +361,7 @@ func (s *mailStoreGorm) FindByMessageIDs(userID uint, messageIDs []string) (map[
 	if len(messageIDs) == 0 {
 		return result, nil
 	}
-	variants := make([]string, 0, len(messageIDs)*3)
-	seen := make(map[string]bool)
-	add := func(value string) {
-		value = strings.TrimSpace(value)
-		if value == "" || seen[value] {
-			return
-		}
-		seen[value] = true
-		variants = append(variants, value)
-	}
-	for _, messageID := range messageIDs {
-		raw := strings.TrimSpace(messageID)
-		normalized := mailutil.NormalizeMessageID(raw)
-		add(normalized)
-		add(strings.Trim(normalized, "<>"))
-		add(raw)
-	}
+	variants := messageIDVariants(messageIDs...)
 	if len(variants) == 0 {
 		return result, nil
 	}
@@ -262,8 +453,13 @@ func (s *mailStoreGorm) SetDraftStates(ids []uint, draft bool) error {
 	return s.db.Model(&db.Message{}).Where("id IN ?", ids).Update("is_draft", draft).Error
 }
 
-// MoveToFolder changes the folder of a message.
+// MoveToFolder changes the folder of a message. 移出 Sent 时清空去重键，
+// 让以后相同 Message-ID 的 Sent 副本可以重新写入而不被唯一索引阻挡。
 func (s *mailStoreGorm) MoveToFolder(id uint, folder string) error {
+	if folder != "Sent" {
+		return s.db.Model(&db.Message{}).Where("id = ?", id).
+			Updates(map[string]interface{}{"folder": folder, "sent_dedupe_key": nil}).Error
+	}
 	return s.db.Model(&db.Message{}).Where("id = ?", id).Update("folder", folder).Error
 }
 

@@ -6,6 +6,7 @@ import (
 	"crypto/sha256"
 	"crypto/tls"
 	"encoding/hex"
+	"errors"
 	"fmt"
 	"io"
 	"log"
@@ -615,19 +616,9 @@ func (s *smtpSession) Data(r io.Reader) error {
 	s.msgCount += externalQueued
 
 	if s.authenticated && s.userID != 0 && s.mode != smtpModeInbound {
-		// Sent 副本尽力而为：本地/外发投递已完成，不因配额回滚整封；
-		// 邮件正文与附件量先原子预扣，保存后按实际落库量对账退还。
-		sentTotal := msgBytes + attTotal
-		if ok, err := s.backend.server.stores.Users.TryReserveQuota(s.userID, sentTotal); err != nil {
-			log.Printf("SMTP: quota check for sent copy of %s failed: %v", s.email, err)
-		} else if !ok {
-			log.Printf("SMTP: sender %s over quota, skipping sent copy", s.email)
-		} else if _, stored, err := s.saveMessage(s.userID, "Sent", parsed, data, true); err != nil {
-			_ = s.backend.server.stores.Users.UpdateUsedBytes(s.userID, -sentTotal)
-			log.Printf("SMTP: failed to save sent copy for %s: %v", s.email, err)
-		} else if refund := sentTotal - stored; refund > 0 {
-			_ = s.backend.server.stores.Users.UpdateUsedBytes(s.userID, -refund)
-		}
+		// Sent 副本尽力而为：本地/外发投递已完成，不因配额回滚整封。
+		// 与 IMAP APPEND 共用去重键，避免客户端发信后再 APPEND 产生重复。
+		s.saveSentCopy(parsed, data, msgBytes, attTotal)
 	}
 
 	s.recordDetail(fmt.Sprintf("MAIL FROM:<%s> RCPT×%d 本地投递%d 外发%d 调试暂存%d",
@@ -1056,11 +1047,9 @@ func (s *smtpSession) saveUnmatchedMessage(rcpt debugRecipient, parsed *parsedSM
 	return msg, total, nil
 }
 
-// saveMessage 存储一封邮件及其附件。配额由调用方预扣并对账：本函数返回
-// 实际落库的总字节数（邮件记录 SizeBytes + 附件），调用方据此退还未落库
-// 的预扣量；Mails.Create 失败时附件尚未处理，调用方应退还全部预扣量。
-func (s *smtpSession) saveMessage(userID uint, folder string, parsed *parsedSMTPMessage, data []byte, read bool) (*db.Message, int64, error) {
-	msg := &db.Message{
+// buildMessage 根据解析结果构造待落库的邮件记录。
+func (s *smtpSession) buildMessage(userID uint, folder string, parsed *parsedSMTPMessage, data []byte, read bool) *db.Message {
+	return &db.Message{
 		UserID:       userID,
 		MessageID:    parsed.messageID,
 		Folder:       folder,
@@ -1081,14 +1070,12 @@ func (s *smtpSession) saveMessage(userID uint, folder string, parsed *parsedSMTP
 		IsFlagged:    false,
 		Date:         parsed.date,
 	}
-	if err := s.backend.server.stores.Mails.Create(msg); err != nil {
-		return nil, 0, err
-	}
+}
 
-	// Persist attachments to disk and link them to the message so that the
-	// Web mail UI can list/download them. Quota is reserved by the caller
-	// (TryReserveQuota) and reconciled against the returned stored size.
-	stored := msg.SizeBytes
+// saveAttachments 落盘附件并建立记录（不计邮件正文本体配额），返回实际
+// 成功保存的附件字节数。
+func (s *smtpSession) saveAttachments(messageID uint, parsed *parsedSMTPMessage) int64 {
+	var stored int64
 	for _, att := range parsed.attachments {
 		if s.backend.server.storage == nil {
 			log.Printf("SMTP: attachment storage unavailable, dropping %s", att.fileName)
@@ -1100,7 +1087,7 @@ func (s *smtpSession) saveMessage(userID uint, folder string, parsed *parsedSMTP
 			continue
 		}
 		rec := &db.Attachment{
-			MessageID:   msg.ID,
+			MessageID:   messageID,
 			FileName:    att.fileName,
 			FilePath:    relPath,
 			ContentType: att.contentType,
@@ -1113,7 +1100,127 @@ func (s *smtpSession) saveMessage(userID uint, folder string, parsed *parsedSMTP
 		}
 		stored += int64(len(att.data))
 	}
+	return stored
+}
+
+// saveMessage 存储一封邮件及其附件。配额由调用方预扣并对账：本函数返回
+// 实际落库的总字节数（邮件记录 SizeBytes + 附件），调用方据此退还未落库
+// 的预扣量；Mails.Create 失败时附件尚未处理，调用方应退还全部预扣量。
+func (s *smtpSession) saveMessage(userID uint, folder string, parsed *parsedSMTPMessage, data []byte, read bool) (*db.Message, int64, error) {
+	msg := s.buildMessage(userID, folder, parsed, data, read)
+	if err := s.backend.server.stores.Mails.Create(msg); err != nil {
+		return nil, 0, err
+	}
+	stored := msg.SizeBytes + s.saveAttachments(msg.ID, parsed)
 	return msg, stored, nil
+}
+
+// saveSentCopy 保存认证提交的 Sent 副本，并与 IMAP APPEND 去重。
+// 尽力而为：失败只记录日志，不影响已完成的实际投递。
+func (s *smtpSession) saveSentCopy(parsed *parsedSMTPMessage, data []byte, msgBytes, attTotal int64) {
+	stores := s.backend.server.stores
+	userID := s.userID
+	sentTotal := msgBytes + attTotal
+
+	existing, err := stores.Mails.FindSentDuplicate(userID, parsed.messageID, parsed.fromAddr, parsed.toAddr, parsed.ccAddr)
+	if err == nil {
+		if existing.SentDedupeKey == nil {
+			// 历史重复副本不修改，也不再新增第三封。
+			log.Printf("SMTP: duplicate sent copy skipped for %s (existing id=%d)", s.email, existing.ID)
+			return
+		}
+		// APPEND 先落库（带去重键）：升级为带服务器签名/附件的副本。
+		s.upgradeSentCopy(existing, parsed, data, 0, sentTotal)
+		return
+	}
+	if !errors.Is(err, store.ErrRecordNotFound) {
+		log.Printf("SMTP: sent duplicate check for %s failed: %v", s.email, err)
+		return
+	}
+
+	ok, qerr := stores.Users.TryReserveQuota(userID, sentTotal)
+	if qerr != nil {
+		log.Printf("SMTP: quota check for sent copy of %s failed: %v", s.email, qerr)
+		return
+	}
+	if !ok {
+		log.Printf("SMTP: sender %s over quota, skipping sent copy", s.email)
+		return
+	}
+	reserved := sentTotal
+
+	msg := s.buildMessage(userID, "Sent", parsed, data, true)
+	saved, created, err := stores.Mails.CreateSentIfAbsent(msg)
+	if err != nil {
+		s.refundSentQuota(reserved)
+		log.Printf("SMTP: failed to save sent copy for %s: %v", s.email, err)
+		return
+	}
+	if !created {
+		if saved.SentDedupeKey == nil {
+			s.refundSentQuota(reserved)
+			log.Printf("SMTP: duplicate sent copy skipped for %s (existing id=%d)", s.email, saved.ID)
+			return
+		}
+		// 与 IMAP APPEND 并发：预扣的是整封配额，升级已有副本后统一对账。
+		s.upgradeSentCopy(saved, parsed, data, reserved, sentTotal)
+		return
+	}
+
+	stored := saved.SizeBytes + s.saveAttachments(saved.ID, parsed)
+	s.refundSentQuota(reserved - stored)
+}
+
+// upgradeSentCopy 把并发先到的 IMAP APPEND Sent 副本更新为服务器签名
+// 版本。reserved 是为本次操作新预扣的配额（预检查重路径为 0，并发冲突
+// 路径为整封 sentTotal）。已有附件的历史/异常副本不覆盖。
+func (s *smtpSession) upgradeSentCopy(existing *db.Message, parsed *parsedSMTPMessage, data []byte, reserved, sentTotal int64) {
+	stores := s.backend.server.stores
+	atts, err := stores.Attachments.ListByMessage(existing.ID)
+	if err != nil {
+		s.refundSentQuota(reserved)
+		log.Printf("SMTP: failed to inspect sent copy attachments id=%d: %v", existing.ID, err)
+		return
+	}
+	if len(atts) > 0 {
+		s.refundSentQuota(reserved)
+		return
+	}
+
+	oldTotal := existing.SizeBytes
+	if reserved == 0 {
+		need := sentTotal - oldTotal
+		if need > 0 {
+			ok, qerr := stores.Users.TryReserveQuota(s.userID, need)
+			if qerr != nil {
+				log.Printf("SMTP: quota check for sent copy upgrade of %s failed: %v", s.email, qerr)
+				return
+			}
+			if !ok {
+				log.Printf("SMTP: sender %s over quota, keeping appended sent copy", s.email)
+				return
+			}
+			reserved = need
+		}
+	}
+
+	updated := s.buildMessage(s.userID, "Sent", parsed, data, true)
+	if err := stores.Mails.ReplaceSentCopyContent(existing.ID, updated); err != nil {
+		s.refundSentQuota(reserved)
+		log.Printf("SMTP: failed to update appended sent copy for %s: %v", s.email, err)
+		return
+	}
+	stored := updated.SizeBytes + s.saveAttachments(existing.ID, parsed)
+	s.refundSentQuota(oldTotal + reserved - stored)
+}
+
+func (s *smtpSession) refundSentQuota(amount int64) {
+	if amount <= 0 {
+		return
+	}
+	if err := s.backend.server.stores.Users.UpdateUsedBytes(s.userID, -amount); err != nil {
+		log.Printf("SMTP: refund sent quota for %s failed: %v", s.email, err)
+	}
 }
 
 // Reset clears the session state for the next message on the same connection.

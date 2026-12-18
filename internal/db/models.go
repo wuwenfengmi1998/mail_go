@@ -60,14 +60,18 @@ type Message struct {
 	UserID    uint   `gorm:"index;index:idx_messages_user_folder_date,priority:1;not null" json:"user_id"`
 	User      User   `gorm:"foreignKey:UserID" json:"user"`
 	MessageID string `gorm:"size:255;index" json:"message_id"`
-	Folder    string `gorm:"size:64;default:INBOX;index;index:idx_messages_user_folder_date,priority:2" json:"folder"`
-	FromAddr  string `gorm:"size:512;not null" json:"from_addr"`
-	ToAddr    string `gorm:"size:2048;not null" json:"to_addr"`
-	CcAddr    string `gorm:"size:2048" json:"cc_addr"`
-	Subject   string `gorm:"size:1024" json:"subject"`
-	TextBody  string `gorm:"type:mediumtext" json:"text_body"`
-	HtmlBody  string `gorm:"type:mediumtext" json:"html_body"`
-	RawData   string `gorm:"type:mediumtext" json:"raw_data"`
+	// SentDedupeKey 是 Sent 副本的去重键（用户 + Message-ID + 地址集合哈希）。
+	// 仅新写入的 Sent 副本填充；历史邮件保持 NULL（不做回填），唯一索引在
+	// SQLite/MySQL 下都允许多个 NULL。
+	SentDedupeKey *string `gorm:"size:64;uniqueIndex" json:"-"`
+	Folder        string  `gorm:"size:64;default:INBOX;index;index:idx_messages_user_folder_date,priority:2" json:"folder"`
+	FromAddr      string  `gorm:"size:512;not null" json:"from_addr"`
+	ToAddr        string  `gorm:"size:2048;not null" json:"to_addr"`
+	CcAddr        string  `gorm:"size:2048" json:"cc_addr"`
+	Subject       string  `gorm:"size:1024" json:"subject"`
+	TextBody      string  `gorm:"type:mediumtext" json:"text_body"`
+	HtmlBody      string  `gorm:"type:mediumtext" json:"html_body"`
+	RawData       string  `gorm:"type:mediumtext" json:"raw_data"`
 	// SizeBytes 是本邮件记录占用的配额字节数（RawData + TextBody +
 	// HtmlBody）；附件按 Attachment.FileSize 单独计量。历史邮件为 0
 	// 表示未按正文计费，删除时不退正文配额。

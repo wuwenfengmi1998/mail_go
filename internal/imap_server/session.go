@@ -1024,14 +1024,26 @@ func (s *imapSession) Append(mailbox string, r imap.LiteralReader, options *imap
 		IsDraft:    isDraft,
 		Date:       msgDate,
 	}
-	if err := s.srv.stores.Mails.CreateWithQuota(msg); err != nil {
+	created := true
+	if name == "Sent" {
+		// Sent 与 SMTP 自动保存共用去重键：客户端发信后 APPEND 的副本
+		// 若服务端已保存，则直接返回已有 UID，不重复插入/扣配额。
+		saved, isNew, err := s.srv.stores.Mails.CreateSentWithQuotaIfAbsent(msg)
+		if err != nil {
+			return nil, imapMailWriteError(err)
+		}
+		msg = saved
+		created = isNew
+	} else if err := s.srv.stores.Mails.CreateWithQuota(msg); err != nil {
 		return nil, imapMailWriteError(err)
 	}
 
-	// 该文件夹其余会话收到 EXISTS 通知
-	if hub := s.srv.hubFor(s.currentEmail(), name); hub != nil {
-		if count, err := s.srv.stores.Mails.CountByUserAndFolder(userID, name); err == nil {
-			hub.enqueue(sessionUpdate{exists: ptrU32(uint32(count))}, nil)
+	// 仅新建副本时通知该文件夹其余会话；去重命中不产生新邮件。
+	if created {
+		if hub := s.srv.hubFor(s.currentEmail(), name); hub != nil {
+			if count, err := s.srv.stores.Mails.CountByUserAndFolder(userID, name); err == nil {
+				hub.enqueue(sessionUpdate{exists: ptrU32(uint32(count))}, nil)
+			}
 		}
 	}
 
