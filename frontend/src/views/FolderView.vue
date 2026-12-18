@@ -19,6 +19,7 @@ import SearchInput from '@/components/common/SearchInput.vue'
 import UserAvatar from '@/components/common/UserAvatar.vue'
 import MailLayout from '@/components/layout/MailLayout.vue'
 import FolderPickerDialog from '@/components/mail/FolderPickerDialog.vue'
+import { useListScrollRestore } from '@/composables/useListScrollRestore'
 import { useFoldersStore } from '@/stores/folders'
 import { useLiveStore } from '@/stores/live'
 import { mailSelectionKey, useMailSelectionStore } from '@/stores/mailSelection'
@@ -39,6 +40,7 @@ const selection = useMailSelectionStore()
 const messages = ref<MessageSummary[]>([])
 const total = ref(0)
 const loading = ref(false)
+const loadedKey = ref('')
 const error = ref('')
 const filterInput = ref('')
 const busy = ref(false)
@@ -57,6 +59,8 @@ const terms = ref<string[]>([])
 const selectionKey = computed(() =>
   mailSelectionKey(folderName.value, queryText.value, page.value),
 )
+const listReady = computed(() => !loading.value && loadedKey.value === selectionKey.value)
+const { saveNow: saveScrollPosition } = useListScrollRestore(selectionKey, listReady)
 const selected = computed(() => new Set(selection.ids(selectionKey.value)))
 const isTrash = computed(() => folderName.value.toLowerCase() === 'trash')
 const isJunk = computed(() => folderName.value.toLowerCase() === 'junk')
@@ -112,6 +116,7 @@ let filterTimer: ReturnType<typeof setTimeout> | undefined
 // silent 用于 SSE 触发的后台刷新：不显示骨架屏。
 async function load(silent = false) {
   const request = ++loadRequest
+  const requestKey = selectionKey.value
   if (!silent) {
     loading.value = true
     terms.value = []
@@ -139,6 +144,7 @@ async function load(silent = false) {
     total.value = response.total
     terms.value = nextTerms
     error.value = ''
+    loadedKey.value = requestKey
     selection.prune(
       selectionKey.value,
       response.items.map((message) => message.id),
@@ -148,7 +154,7 @@ async function load(silent = false) {
       error.value = err instanceof Error ? err.message : t('common.network')
     }
   } finally {
-    if (request === loadRequest && !silent) {
+    if (request === loadRequest) {
       loading.value = false
     }
   }
@@ -261,6 +267,7 @@ function goPage(value: number) {
 }
 
 function openMail(message: MessageSummary) {
+  saveScrollPosition()
   void router.push({
     name: 'mail',
     params: { name: folderName.value, id: message.id },
